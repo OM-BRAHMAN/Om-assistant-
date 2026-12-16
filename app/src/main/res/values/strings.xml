@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Om</string>
+    <string name="accessibility_service_label">Om Hands-Free Automation</string>
+    <string name="accessibility_service_description">Allows Om Voice Assistant to read on-screen buttons and text fields to execute your spoken multi-step commands across apps like WhatsApp and Instagram.</string>
+    <string name="notification_listener_label">Om Notification Reader</string>
+    <string name="wake_service_channel_name">Om Background Wake Engine</string>
+    <string name="wake_service_channel_description">Keeps Hey Om wake-word detection active in the background.</string>
+    <string name="wake_notification_title">Om Jarvis 2.0 Active</string>
+    <string name="wake_notification_listening">Say "Hey Om" anytime or "OM STOP" to halt</string>
+    <string name="wake_notification_action_activate">Batayo</string>
+    <string name="wake_notification_action_stop">OM STOP</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_automation">Automate</string>
+    <string name="nav_brain">Brain</string>
+    <string name="nav_system">System</string>
+    <string name="orb_content_description">Om AI Voice Assistant Holographic Core, tap to speak or interrupt</string>
+    <string name="batayo_greeting">Batayo</string>
+    <string name="command_input_hint">Command Om in Hindi, English or Hinglish...</string>
+    <string name="send_command_cd">Send command to Om</string>
+    <string name="accessibility_disclosure_title">Enable Hands-Free App Automation</string>
+    <string name="accessibility_disclosure_body">Om uses Android Accessibility Service only when you issue a command to locate buttons, scroll, and type into permitted fields across apps like WhatsApp and Instagram. Sensitive actions such as sending messages or posting comments always pause for your confirmation.</string>
+    <string name="accessibility_disclosure_confirm">Open Accessibility Settings</string>
+    <string name="accessibility_disclosure_cancel">Not Now</string>
+    <string name="notification_disclosure_title">Enable Notification Reader</string>
+    <string name="notification_disclosure_body">Om can read permitted incoming notifications aloud when you ask. Notification summaries remain locally in memory and are never uploaded automatically.</string>
+    <string name="notification_disclosure_confirm">Open Notification Access</string>
+</resources>
