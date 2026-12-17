@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Om</string>
+    <string name="app_name">OM Assistant</string>
     <string name="accessibility_service_label">Om Hands-Free Automation</string>
     <string name="accessibility_service_description">Allows Om Voice Assistant to read on-screen buttons and text fields to execute your spoken multi-step commands across apps like WhatsApp and Instagram.</string>
     <string name="notification_listener_label">Om Notification Reader</string>

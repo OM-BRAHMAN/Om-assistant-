@@ -1,4 +1,4 @@
-name: Build OM Jarvis APK
+name: Build OM Assistant APKs
 
 on:
   push:
@@ -8,8 +8,8 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: Build & Publish OM-JARVIS-2.0.apk
+  build-apks:
+    name: Build Debug & Signed Release APKs
     runs-on: ubuntu-latest
 
     steps:
@@ -43,22 +43,39 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk OM-JARVIS-2.0.apk
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/OM-Assistant-2.0-debug.apk
 
-      - name: Upload APK as Workflow Artifact
+      - name: Build Signed Release APK (when release keystore secrets are configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            ./gradlew :app:assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk dist/OM-Assistant-2.0-release.apk
+            rm -f my-upload-key.jks
+          else
+            echo "Skipping signed release APK: add ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD GitHub Secrets (key alias: upload)."
+          fi
+
+      - name: Upload APKs as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OM-JARVIS-2.0-APK
-          path: OM-JARVIS-2.0.apk
+          name: OM-Assistant-2.0-APKs
+          path: dist/*.apk
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APKs to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: OM Jarvis 2.0 (Latest APK)
-          body: Automatically built Android APK from latest push.
-          files: OM-JARVIS-2.0.apk
+          name: OM Assistant 2.0 (Latest APK)
+          body: Automatically built Android APKs (com.ombrahman.omassistant v2.0).
+          files: dist/*.apk
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

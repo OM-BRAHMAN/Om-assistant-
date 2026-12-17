@@ -54,7 +54,7 @@ class ExampleRobolectricTest {
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Om", appName)
+        assertEquals("OM Assistant", appName)
     }
 
     @Test
@@ -70,6 +70,7 @@ class ExampleRobolectricTest {
         assertTrue(perms.contains(Manifest.permission.FOREGROUND_SERVICE_MICROPHONE))
         assertTrue(perms.contains(Manifest.permission.POST_NOTIFICATIONS))
         assertTrue(perms.contains(Manifest.permission.SYSTEM_ALERT_WINDOW))
+        assertTrue(perms.contains(Manifest.permission.WAKE_LOCK))
         assertTrue(perms.contains(Manifest.permission.CALL_PHONE))
         assertTrue(perms.contains(Manifest.permission.READ_CONTACTS))
         assertTrue(perms.contains(Manifest.permission.READ_PHONE_STATE))

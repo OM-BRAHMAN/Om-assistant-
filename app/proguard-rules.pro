@@ -12,10 +12,20 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep OM Assistant entities, state models, and Room generated classes
+-keep class com.example.data.** { *; }
+-keep class com.example.ai.** { *; }
+-keep class com.example.call.** { *; }
+-keep class com.example.voice.** { *; }
+-keep class com.example.security.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep OkHttp / Okio and suppress harmless annotation warnings
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod
+

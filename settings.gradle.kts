@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Om"
+rootProject.name = "OM Assistant"
 
 include(":app")

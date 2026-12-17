@@ -1,5 +1,5 @@
 {
-  "name": "Om",
+  "name": "OM Assistant",
   "description": "Hands-free Jarvis-style AI voice assistant with Hey Om wake word and cross-app automation.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
