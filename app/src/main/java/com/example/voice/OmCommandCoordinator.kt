@@ -93,7 +93,8 @@ object OmCommandCoordinator {
                 languageHint = option.preferredLocaleTag,
                 selectedVoiceId = option.id,
                 voicePitch = voicePitch,
-                speechRate = speechRate
+                speechRate = speechRate,
+                allowElevenLabs = option.id.startsWith("elevenlabs:")
             )
         }
     }

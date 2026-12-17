@@ -146,6 +146,10 @@ fun OmAssistantRoot(
     val maskedApiKey by viewModel.maskedApiKey.collectAsStateWithLifecycle()
     val apiKeyVerifyStatus by viewModel.apiKeyVerifyStatus.collectAsStateWithLifecycle()
     val isVerifyingApiKey by viewModel.isVerifyingApiKey.collectAsStateWithLifecycle()
+    val hasElevenLabsKey by viewModel.hasElevenLabsKey.collectAsStateWithLifecycle()
+    val maskedElevenLabsKey by viewModel.maskedElevenLabsKey.collectAsStateWithLifecycle()
+    val elevenLabsVerifyStatus by viewModel.elevenLabsVerifyStatus.collectAsStateWithLifecycle()
+    val isVerifyingElevenLabs by viewModel.isVerifyingElevenLabs.collectAsStateWithLifecycle()
     val accessibilitySnapshot by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
     val mediaVolumePercent by viewModel.mediaVolumePercent.collectAsStateWithLifecycle()
     val isBatteryOptIgnored by viewModel.isBatteryOptimizedIgnored.collectAsStateWithLifecycle()
@@ -437,7 +441,16 @@ fun OmAssistantRoot(
                             onEmergencyStop = viewModel::emergencyStop,
                             shakeHardwareAvailable = foregroundShakeDetector.isHardwareAvailable(),
                             onShakeEnabledChange = viewModel::setShakeEnabled,
-                            onShakeSensitivityChange = viewModel::setShakeSensitivity
+                            onShakeSensitivityChange = viewModel::setShakeSensitivity,
+                            hasElevenLabsKey = hasElevenLabsKey,
+                            onElevenLabsEnabledChange = viewModel::setElevenLabsEnabled,
+                            onElevenLabsStreamingChange = viewModel::setElevenLabsStreamingEnabled,
+                            onElevenLabsSttChange = viewModel::setElevenLabsSttEnabled,
+                            onElevenLabsSpeedChange = viewModel::setElevenLabsSpeed,
+                            onElevenLabsStabilityChange = viewModel::setElevenLabsStability,
+                            onElevenLabsSimilarityChange = viewModel::setElevenLabsSimilarity,
+                            onSetElevenLabsAsMainVoice = viewModel::setElevenLabsAsMainVoice,
+                            onOpenApiManager = { viewModel.navigateTo(OmRoute.API_MANAGER) }
                         )
 
                         OmRoute.AUTOMATION_CENTER -> AutomationCenterScreen(
@@ -492,7 +505,17 @@ fun OmAssistantRoot(
                             onModelSelected = viewModel::setCustomGeminiModel,
                             onSaveAndVerifyKey = viewModel::saveAndVerifyApiKey,
                             onClearKey = viewModel::clearSavedApiKey,
-                            onBack = viewModel::navigateBack
+                            onBack = viewModel::navigateBack,
+                            hasElevenLabsKey = hasElevenLabsKey,
+                            maskedElevenLabsKey = maskedElevenLabsKey,
+                            elevenLabsVoiceId = settings.elevenLabsVoiceId,
+                            elevenLabsSttModel = settings.elevenLabsSttModel,
+                            elevenLabsVerifyStatus = elevenLabsVerifyStatus,
+                            isVerifyingElevenLabs = isVerifyingElevenLabs,
+                            onSaveElevenLabsKey = viewModel::saveAndVerifyElevenLabsKey,
+                            onClearElevenLabsKey = viewModel::clearSavedElevenLabsKey,
+                            onSaveElevenLabsVoiceId = viewModel::setElevenLabsVoiceId,
+                            onSelectElevenLabsSttModel = viewModel::setElevenLabsSttModel
                         )
 
                         OmRoute.COMMAND_HISTORY -> CommandHistoryScreen(

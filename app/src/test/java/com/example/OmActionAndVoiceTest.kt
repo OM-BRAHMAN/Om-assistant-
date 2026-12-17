@@ -70,9 +70,9 @@ class OmActionAndVoiceTest {
 
     @Test
     fun `api key masking hides secret core`() {
-        val masked = ApiKeyVault.maskKey("AIzaTestKey1234567890Secret")
-        assertTrue(masked.startsWith("AIza"))
-        assertTrue(masked.endsWith("cret"))
+        val masked = ApiKeyVault.maskKey("demo_gemini_key_1234567890_ok")
+        assertTrue(masked.startsWith("demo"))
+        assertTrue(masked.endsWith("0_ok"))
         assertTrue(masked.contains("•"))
         assertFalse(masked.contains("1234567890"))
     }
@@ -127,5 +127,43 @@ class OmActionAndVoiceTest {
         assertTrue(ShakeSensitivity.HIGH.gThreshold < ShakeSensitivity.MEDIUM.gThreshold)
         assertTrue(ShakeSensitivity.MEDIUM.gThreshold < ShakeSensitivity.LOW.gThreshold)
         assertFalse(OmShakeDetector::class.java.simpleName.isBlank())
+    }
+
+    @Test
+    fun `elevenlabs voice preset and scribe url and noise filter behave accurately`() {
+        assertEquals("elevenlabs:jjObdSBxCdXSCA8AtQ8j", OmVoiceCatalog.DEFAULT_VOICE_ID)
+        val elevenPreset = OmVoiceCatalog.findOption("elevenlabs:jjObdSBxCdXSCA8AtQ8j", OmVoiceCatalog.curatedPresets)
+        assertEquals("elevenlabs:jjObdSBxCdXSCA8AtQ8j", elevenPreset.id)
+        assertTrue(elevenPreset.displayName.contains("ElevenLabs"))
+
+        val scribeUrl = com.example.voice.OmElevenLabsSttClient.buildRealtimeUrl(
+            modelId = "scribe_v3_live",
+            languageCode = "hi"
+        )
+        assertTrue(scribeUrl.startsWith("wss://api.elevenlabs.io/v1/speech-to-text/realtime"))
+        assertTrue(scribeUrl.contains("model_id=scribe_v3_live"))
+        assertTrue(scribeUrl.contains("language_code=hi"))
+        assertTrue(scribeUrl.contains("audio_format=pcm_16000"))
+
+        val quietSamples = ShortArray(160) { 12 }
+        val loudSamples = ShortArray(160) { 6500 }
+        val quietDb = com.example.voice.OmElevenLabsSttClient.computeRmsDbfs(quietSamples, quietSamples.size)
+        val loudDb = com.example.voice.OmElevenLabsSttClient.computeRmsDbfs(loudSamples, loudSamples.size)
+        assertTrue(quietDb < -50f)
+        assertTrue(loudDb > -25f)
+        assertFalse(
+            com.example.voice.OmElevenLabsSttClient.passesBackgroundFilter(
+                quietDb,
+                noiseGateEnabled = true,
+                sensitivity = WakeSensitivity.BALANCED
+            )
+        )
+        assertTrue(
+            com.example.voice.OmElevenLabsSttClient.passesBackgroundFilter(
+                loudDb,
+                noiseGateEnabled = true,
+                sensitivity = WakeSensitivity.BALANCED
+            )
+        )
     }
 }

@@ -80,7 +80,16 @@ fun VoiceControlScreen(
     modifier: Modifier = Modifier,
     shakeHardwareAvailable: Boolean = true,
     onShakeEnabledChange: (Boolean) -> Unit = {},
-    onShakeSensitivityChange: (ShakeSensitivity) -> Unit = {}
+    onShakeSensitivityChange: (ShakeSensitivity) -> Unit = {},
+    hasElevenLabsKey: Boolean = false,
+    onElevenLabsEnabledChange: (Boolean) -> Unit = {},
+    onElevenLabsStreamingChange: (Boolean) -> Unit = {},
+    onElevenLabsSttChange: (Boolean) -> Unit = {},
+    onElevenLabsSpeedChange: (Float) -> Unit = {},
+    onElevenLabsStabilityChange: (Float) -> Unit = {},
+    onElevenLabsSimilarityChange: (Float) -> Unit = {},
+    onSetElevenLabsAsMainVoice: (previewAfterSelect: Boolean) -> Unit = {},
+    onOpenApiManager: () -> Unit = {}
 ) {
     var selectedCategory by remember { mutableStateOf(OmVoiceCategory.ALL) }
     var showAllVoices by remember { mutableStateOf(false) }
@@ -250,6 +259,114 @@ fun VoiceControlScreen(
                                 .testTag("shake_sensitivity_${shakeSens.name.lowercase()}")
                         )
                     }
+                }
+            }
+
+            item {
+                HudGlassCard {
+                    val isElevenMain = settings.selectedVoiceId.startsWith("elevenlabs:") && settings.elevenLabsEnabled
+                    Text(
+                        text = "ELEVENLABS HINDI STREAMING & SCRIBE STT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = when {
+                            isElevenMain && hasElevenLabsKey ->
+                                "MAIN VOICE ACTIVE • Voice ${settings.elevenLabsVoiceId} (${settings.elevenLabsLanguageCode}) • Scribe ${settings.elevenLabsSttModel}"
+                            hasElevenLabsKey ->
+                                "ElevenLabs Key Ready • Tap Set as Main Voice to activate ${settings.elevenLabsVoiceId}"
+                            else ->
+                                "Main Voice Preset: ${settings.elevenLabsVoiceId} • Offline Hindi TTS fallback active until ElevenLabs key is added"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isElevenMain && hasElevenLabsKey) EmeraldPulse else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("elevenlabs_studio_status_text")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onSetElevenLabsAsMainVoice(false) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("set_elevenlabs_main_voice_button")
+                        ) {
+                            Text(if (isElevenMain) "Main Voice Active ✓" else "Set as Main Voice")
+                        }
+                        OutlinedButton(
+                            onClick = { onSetElevenLabsAsMainVoice(true) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("test_elevenlabs_voice_button")
+                        ) {
+                            Text("Test Voice")
+                        }
+                    }
+
+                    if (!hasElevenLabsKey) {
+                        OutlinedButton(
+                            onClick = onOpenApiManager,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_api_manager_for_elevenlabs_button")
+                        ) {
+                            Text("Paste ElevenLabs Key in API Manager")
+                        }
+                    }
+
+                    VoiceSwitchRow(
+                        title = "ElevenLabs Natural Hindi Voice",
+                        subtitle = "Streams ultra-natural Hindi & Hinglish audio with automatic Android TTS fallback",
+                        checked = settings.elevenLabsEnabled,
+                        testTag = "elevenlabs_tts_switch",
+                        onCheckedChange = onElevenLabsEnabledChange
+                    )
+                    VoiceSwitchRow(
+                        title = "Low-Latency Streaming Playback",
+                        subtitle = "Streams PCM chunks via Android AudioTrack with instant barge-in interrupt",
+                        checked = settings.elevenLabsStreamingEnabled,
+                        testTag = "elevenlabs_streaming_switch",
+                        onCheckedChange = onElevenLabsStreamingChange
+                    )
+                    VoiceSwitchRow(
+                        title = "ElevenLabs Scribe Live STT (${settings.elevenLabsSttModel})",
+                        subtitle = "Real-time Hindi + Hinglish recognition with background noise filtering",
+                        checked = settings.elevenLabsSttEnabled,
+                        testTag = "elevenlabs_stt_switch",
+                        onCheckedChange = onElevenLabsSttChange
+                    )
+
+                    val elSpeed = String.format(java.util.Locale.US, "%.2f", settings.elevenLabsSpeed)
+                    Text("SPEED • $elSpeed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Slider(
+                        value = settings.elevenLabsSpeed,
+                        onValueChange = onElevenLabsSpeedChange,
+                        valueRange = 0.70f..1.20f,
+                        modifier = Modifier.testTag("elevenlabs_speed_slider")
+                    )
+
+                    val elStab = String.format(java.util.Locale.US, "%.2f", settings.elevenLabsStability)
+                    Text("STABILITY • $elStab", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Slider(
+                        value = settings.elevenLabsStability,
+                        onValueChange = onElevenLabsStabilityChange,
+                        valueRange = 0.0f..1.0f,
+                        modifier = Modifier.testTag("elevenlabs_stability_slider")
+                    )
+
+                    val elSim = String.format(java.util.Locale.US, "%.2f", settings.elevenLabsSimilarity)
+                    Text("SIMILARITY • $elSim", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Slider(
+                        value = settings.elevenLabsSimilarity,
+                        onValueChange = onElevenLabsSimilarityChange,
+                        valueRange = 0.0f..1.0f,
+                        modifier = Modifier.testTag("elevenlabs_similarity_slider")
+                    )
                 }
             }
 

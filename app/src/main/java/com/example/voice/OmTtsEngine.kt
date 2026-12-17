@@ -4,17 +4,36 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.example.data.ApiKeyVault
+import com.example.data.OmPreferencesRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 private const val TAG = "OmTtsEngine"
 
+enum class OmSpeechQueueMode {
+    FLUSH,
+    QUEUE
+}
+
 class OmTtsEngine(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val apiKeyVault = ApiKeyVault(appContext)
+    private val prefsRepo = OmPreferencesRepository(appContext)
+    private val elevenLabsClient = OmElevenLabsTtsClient()
+
+    private val queueMutex = Mutex()
+    private val speechGeneration = AtomicLong(0L)
 
     private var tts: TextToSpeech? = null
     private val readyDeferred = CompletableDeferred<Boolean>()
@@ -24,7 +43,7 @@ class OmTtsEngine(context: Context) {
     private var cachedCatalog: List<OmVoiceOption> = OmVoiceCatalog.curatedPresets
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 configureDefaultLocale()
                 cachedCatalog = OmVoiceCatalog.buildCombinedCatalog(tts)
@@ -89,7 +108,6 @@ class OmTtsEngine(context: Context) {
             }
         }
 
-        // Fallback if OEM engine doesn't expose Voice objects
         val preferredTag = option.preferredLocaleTag.ifBlank { "hi-IN" }
         val res = engine.setLanguage(Locale.forLanguageTag(preferredTag))
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -107,16 +125,83 @@ class OmTtsEngine(context: Context) {
 
     suspend fun speakAndAwait(
         text: String,
-        languageHint: String = "en-IN",
+        languageHint: String = "hi-IN",
         selectedVoiceId: String = OmVoiceCatalog.DEFAULT_VOICE_ID,
         voicePitch: Float = 1.0f,
-        speechRate: Float = 1.0f
+        speechRate: Float = 1.0f,
+        queueMode: OmSpeechQueueMode = OmSpeechQueueMode.FLUSH,
+        allowElevenLabs: Boolean = true
     ) {
         if (text.isBlank()) return
+
+        if (queueMode == OmSpeechQueueMode.FLUSH) {
+            stop()
+        }
+        val myGeneration = speechGeneration.get()
+
+        queueMutex.withLock {
+            if (queueMode == OmSpeechQueueMode.FLUSH && myGeneration != speechGeneration.get()) {
+                return
+            }
+
+            val settings = runCatching { prefsRepo.settingsFlow.first() }.getOrNull()
+            val elevenKey = runCatching { apiKeyVault.getElevenLabsApiKey() }.getOrNull()
+            val shouldUseElevenLabs = allowElevenLabs && settings?.elevenLabsEnabled == true && !elevenKey.isNullOrBlank()
+
+            if (shouldUseElevenLabs && settings != null && elevenKey != null) {
+                val cleanedForEleven = OmHindiSpeechNormalizer.normalizeForSpeech(
+                    text = text,
+                    allowHindiNormalization = false
+                )
+                val targetVoiceId = if (selectedVoiceId.startsWith("elevenlabs:")) {
+                    selectedVoiceId.removePrefix("elevenlabs:").ifBlank { settings.elevenLabsVoiceId }
+                } else {
+                    settings.elevenLabsVoiceId
+                }
+                val config = ElevenLabsTtsConfig(
+                    voiceId = targetVoiceId,
+                    languageCode = settings.elevenLabsLanguageCode.ifBlank { "hi" },
+                    streamingEnabled = settings.elevenLabsStreamingEnabled,
+                    speed = settings.elevenLabsSpeed,
+                    stability = settings.elevenLabsStability,
+                    similarityBoost = settings.elevenLabsSimilarity
+                )
+                val elevenResult = elevenLabsClient.streamAndPlayPcm(
+                    apiKey = elevenKey,
+                    text = cleanedForEleven,
+                    config = config
+                )
+                if (elevenResult.isSuccess || elevenLabsClient.wasInterrupted()) {
+                    return
+                }
+                Log.w(TAG, "ElevenLabs TTS failed, falling back to Android offline TTS: ${elevenResult.exceptionOrNull()?.message}")
+            }
+
+            if (myGeneration != speechGeneration.get() && queueMode == OmSpeechQueueMode.FLUSH) {
+                return
+            }
+
+            speakWithAndroidFallback(
+                text = text,
+                languageHint = languageHint,
+                selectedVoiceId = selectedVoiceId,
+                voicePitch = voicePitch,
+                speechRate = speechRate
+            )
+        }
+    }
+
+    private suspend fun speakWithAndroidFallback(
+        text: String,
+        languageHint: String,
+        selectedVoiceId: String,
+        voicePitch: Float,
+        speechRate: Float
+    ) {
         val isReady = withTimeoutOrNull(2500L) { readyDeferred.await() } ?: false
         val engine = tts
         if (!isReady || engine == null) {
-            Log.w(TAG, "TTS not ready, skipping spoken output: $text")
+            Log.w(TAG, "Android fallback TTS not ready, skipping spoken output: $text")
             return
         }
 
@@ -156,6 +241,9 @@ class OmTtsEngine(context: Context) {
     }
 
     fun stop() {
+        speechGeneration.incrementAndGet()
+        elevenLabsClient.stopPlayback()
+        pendingUtterances.values.forEach { runCatching { it.invoke() } }
         pendingUtterances.clear()
         try {
             tts?.stop()

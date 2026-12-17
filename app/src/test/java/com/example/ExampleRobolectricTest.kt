@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AutomationStepType
@@ -84,8 +85,8 @@ class ExampleRobolectricTest {
     fun `api key vault stores masks and clears custom gemini key`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val vault = ApiKeyVault(context)
-        vault.saveApiKey("AIzaTestKey1234567890Secret")
-        assertEquals("AIzaTestKey1234567890Secret", vault.getApiKey())
+        vault.saveApiKey("demo_gemini_key_1234567890_ok")
+        assertEquals("demo_gemini_key_1234567890_ok", vault.getApiKey())
         vault.clearApiKey()
         assertNull(vault.getApiKey())
     }
@@ -357,5 +358,97 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("call_conversation_list")
             .performScrollToNode(hasTestTag("start_ai_call_button"))
         composeTestRule.onNodeWithTag("start_ai_call_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `elevenlabs tts json scribe messages and encrypted vault behave securely`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ttsJsonStr = com.example.voice.OmElevenLabsTtsClient.buildTtsRequestJson(
+            text = "Namaste boss, main taiyar hoon.",
+            config = com.example.voice.ElevenLabsTtsConfig(
+                voiceId = "jjObdSBxCdXSCA8AtQ8j",
+                languageCode = "hi",
+                streamingEnabled = true,
+                speed = 0.95f,
+                stability = 0.65f,
+                similarityBoost = 0.80f
+            )
+        )
+        val ttsJson = org.json.JSONObject(ttsJsonStr)
+        assertEquals("eleven_flash_v2_5", ttsJson.getString("model_id"))
+        assertEquals("hi", ttsJson.getString("language_code"))
+        val vs = ttsJson.getJSONObject("voice_settings")
+        assertEquals(0.95, vs.getDouble("speed"), 0.01)
+        assertEquals(0.65, vs.getDouble("stability"), 0.01)
+        assertEquals(0.80, vs.getDouble("similarity_boost"), 0.01)
+
+        val chunkJson = org.json.JSONObject(
+            com.example.voice.OmElevenLabsSttClient.buildAudioChunkJson(byteArrayOf(1, 2, 3, 4), commit = true)
+        )
+        assertEquals("input_audio_chunk", chunkJson.getString("message_type"))
+        assertEquals(true, chunkJson.getBoolean("commit"))
+        assertEquals(16000, chunkJson.getInt("sample_rate"))
+        assertTrue(chunkJson.getString("audio_base_64").isNotEmpty())
+
+        val partial = com.example.voice.OmElevenLabsSttClient.parseScribeMessage(
+            """{"message_type":"partial_transcript","text":"Papa ji ko","language_code":"hi"}"""
+        )
+        assertEquals("partial_transcript", partial?.type)
+        assertEquals("Papa ji ko", partial?.text)
+
+        val committed = com.example.voice.OmElevenLabsSttClient.parseScribeMessage(
+            """{"message_type":"committed_transcript","text":"Papa ji ko phone karo","language_code":"hi"}"""
+        )
+        assertEquals("committed_transcript", committed?.type)
+        assertEquals("Papa ji ko phone karo", committed?.text)
+
+        val vault = ApiKeyVault(context)
+        vault.clearElevenLabsApiKey()
+        // Dummy placeholder check never exposes real secrets
+        vault.saveElevenLabsApiKey("demo_eleven_key_0000000000000000")
+        assertEquals("demo_eleven_key_0000000000000000", vault.getElevenLabsApiKey())
+        vault.clearElevenLabsApiKey()
+        assertFalse(vault.hasVaultStoredElevenLabsKey())
+    }
+
+    @Test
+    fun `elevenlabs controls appear in voice studio and api manager`() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_voice_control").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("voice_control_list")
+            .performScrollToNode(hasTestTag("set_elevenlabs_main_voice_button"))
+        composeTestRule.onNodeWithTag("set_elevenlabs_main_voice_button").performScrollTo()
+        composeTestRule.onNodeWithTag("set_elevenlabs_main_voice_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_elevenlabs_voice_button").performScrollTo()
+        composeTestRule.onNodeWithTag("test_elevenlabs_voice_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("voice_control_list")
+            .performScrollToNode(hasTestTag("elevenlabs_tts_switch"))
+        composeTestRule.onNodeWithTag("elevenlabs_tts_switch").performScrollTo()
+        composeTestRule.onNodeWithTag("elevenlabs_tts_switch").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("voice_control_list")
+            .performScrollToNode(hasTestTag("elevenlabs_speed_slider"))
+        composeTestRule.onNodeWithTag("elevenlabs_speed_slider").performScrollTo()
+        composeTestRule.onNodeWithTag("elevenlabs_speed_slider").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_tab_ai_brain").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ai_brain_list")
+            .performScrollToNode(hasTestTag("open_api_manager_card"))
+        composeTestRule.onNodeWithTag("open_api_manager_card").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("api_manager_list")
+            .performScrollToNode(hasTestTag("elevenlabs_api_key_input"))
+        composeTestRule.onNodeWithTag("elevenlabs_api_key_input").performScrollTo()
+        composeTestRule.onNodeWithTag("elevenlabs_api_key_input").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("api_manager_list")
+            .performScrollToNode(hasTestTag("elevenlabs_voice_id_input"))
+        composeTestRule.onNodeWithTag("elevenlabs_voice_id_input").performScrollTo()
+        composeTestRule.onNodeWithTag("elevenlabs_voice_id_input").assertIsDisplayed()
     }
 }

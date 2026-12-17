@@ -10,7 +10,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.nio.charset.StandardCharsets
@@ -32,6 +34,8 @@ class ApiKeyVault(private val context: Context) {
     private object Keys {
         val ENCRYPTED_GEMINI_KEY = stringPreferencesKey("enc_gemini_api_key")
         val KEY_MODE_PREFIX = stringPreferencesKey("enc_mode")
+        val ENCRYPTED_ELEVENLABS_KEY = stringPreferencesKey("enc_elevenlabs_api_key")
+        val ELEVENLABS_MODE_PREFIX = stringPreferencesKey("enc_elevenlabs_mode")
     }
 
     val hasCustomKeyFlow: Flow<Boolean> = context.vaultDataStore.data.map { prefs ->
@@ -44,6 +48,20 @@ class ApiKeyVault(private val context: Context) {
             mode = prefs[Keys.KEY_MODE_PREFIX]
         )
         maskKey(raw)
+    }
+
+    val hasElevenLabsKeyFlow: Flow<Boolean> = context.vaultDataStore.data.map { prefs ->
+        val hasVault = !prefs[Keys.ENCRYPTED_ELEVENLABS_KEY].isNullOrBlank()
+        hasVault || !buildConfigElevenLabsKeyOrNull().isNullOrBlank()
+    }
+
+    val maskedElevenLabsKeyFlow: Flow<String> = context.vaultDataStore.data.map { prefs ->
+        val vaultRaw = decryptStoredValue(
+            cipherPayload = prefs[Keys.ENCRYPTED_ELEVENLABS_KEY],
+            mode = prefs[Keys.ELEVENLABS_MODE_PREFIX]
+        )?.trim()?.takeIf { it.isNotEmpty() }
+        val effective = vaultRaw ?: buildConfigElevenLabsKeyOrNull()
+        maskKey(effective)
     }
 
     suspend fun getApiKey(): String? {
@@ -72,6 +90,40 @@ class ApiKeyVault(private val context: Context) {
         context.vaultDataStore.edit { prefs ->
             prefs.remove(Keys.ENCRYPTED_GEMINI_KEY)
             prefs.remove(Keys.KEY_MODE_PREFIX)
+        }
+    }
+
+    suspend fun getElevenLabsApiKey(): String? {
+        val prefs = context.vaultDataStore.data.first()
+        val vaultKey = decryptStoredValue(
+            cipherPayload = prefs[Keys.ENCRYPTED_ELEVENLABS_KEY],
+            mode = prefs[Keys.ELEVENLABS_MODE_PREFIX]
+        )?.trim()?.takeIf { it.isNotEmpty() }
+        return vaultKey ?: buildConfigElevenLabsKeyOrNull()
+    }
+
+    suspend fun hasVaultStoredElevenLabsKey(): Boolean {
+        val prefs = context.vaultDataStore.data.first()
+        return !prefs[Keys.ENCRYPTED_ELEVENLABS_KEY].isNullOrBlank()
+    }
+
+    suspend fun saveElevenLabsApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) {
+            clearElevenLabsApiKey()
+            return
+        }
+        val (mode, encoded) = encryptValue(clean)
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.ELEVENLABS_MODE_PREFIX] = mode
+            prefs[Keys.ENCRYPTED_ELEVENLABS_KEY] = encoded
+        }
+    }
+
+    suspend fun clearElevenLabsApiKey() {
+        context.vaultDataStore.edit { prefs ->
+            prefs.remove(Keys.ENCRYPTED_ELEVENLABS_KEY)
+            prefs.remove(Keys.ELEVENLABS_MODE_PREFIX)
         }
     }
 
@@ -135,6 +187,16 @@ class ApiKeyVault(private val context: Context) {
     }
 
     companion object {
+        private const val ELEVENLABS_PLACEHOLDER = "ELEVENLABS_API_KEY_DEFAULT_VALUE"
+
+        fun buildConfigElevenLabsKeyOrNull(): String? {
+            val raw = runCatching { BuildConfig.ELEVENLABS_API_KEY }.getOrNull()?.trim().orEmpty()
+            if (raw.isBlank() || raw == ELEVENLABS_PLACEHOLDER || raw.startsWith("YOUR_")) {
+                return null
+            }
+            return raw
+        }
+
         fun maskKey(raw: String?): String {
             if (raw.isNullOrBlank()) return ""
             val trimmed = raw.trim()

@@ -36,6 +36,8 @@ import com.example.security.DeviceSecurityStatus
 import com.example.security.OmAuthMethod
 import com.example.security.OmDeviceSecurityManager
 import com.example.voice.OmCommandCoordinator
+import com.example.voice.OmElevenLabsSttClient
+import com.example.voice.OmElevenLabsTtsClient
 import com.example.voice.OmVoiceCatalog
 import com.example.voice.OmVoiceOption
 import com.example.voice.OmWakeForegroundService
@@ -104,6 +106,12 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     val maskedApiKey: StateFlow<String> = apiKeyVault.maskedKeyFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+    val hasElevenLabsKey: StateFlow<Boolean> = apiKeyVault.hasElevenLabsKeyFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val maskedElevenLabsKey: StateFlow<String> = apiKeyVault.maskedElevenLabsKeyFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
     private val _routeStack = MutableStateFlow(listOf(OmRoute.HOME))
     val currentRoute: StateFlow<OmRoute> = MutableStateFlow(OmRoute.HOME).also { flow ->
         viewModelScope.launch {
@@ -129,6 +137,12 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     private val _isVerifyingApiKey = MutableStateFlow(false)
     val isVerifyingApiKey: StateFlow<Boolean> = _isVerifyingApiKey.asStateFlow()
 
+    private val _elevenLabsVerifyStatus = MutableStateFlow<String?>(null)
+    val elevenLabsVerifyStatus: StateFlow<String?> = _elevenLabsVerifyStatus.asStateFlow()
+
+    private val _isVerifyingElevenLabs = MutableStateFlow(false)
+    val isVerifyingElevenLabs: StateFlow<Boolean> = _isVerifyingElevenLabs.asStateFlow()
+
     private val _accessibilitySnapshot = MutableStateFlow("Tap Refresh to inspect active window nodes")
     val accessibilitySnapshot: StateFlow<String> = _accessibilitySnapshot.asStateFlow()
 
@@ -153,6 +167,8 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     val availableVoices: StateFlow<List<OmVoiceOption>> = _availableVoices.asStateFlow()
 
     private var inlineRecognizer: SpeechRecognizer? = null
+    private val elevenLabsSttClient = OmElevenLabsSttClient()
+    private val elevenLabsTtsVerifyClient = OmElevenLabsTtsClient()
 
     init {
         refreshSystemStatuses()
@@ -277,17 +293,62 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             OmCommandCoordinator.announceBatayoAndWait(appContext)
-            if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                OmCommandCoordinator.setPhase(
-                    AssistantPhase.ERROR,
-                    errorMessage = "Speech recognition service unavailable on this device. Use the command bar below."
+            val cur = settings.value
+            val elevenKey = apiKeyVault.getElevenLabsApiKey()
+            if (cur.elevenLabsSttEnabled && !elevenKey.isNullOrBlank()) {
+                destroyInlineRecognizer()
+                elevenLabsSttClient.startStreaming(
+                    context = appContext,
+                    apiKey = elevenKey,
+                    modelId = cur.elevenLabsSttModel,
+                    languageCode = cur.elevenLabsLanguageCode,
+                    noiseGateEnabled = cur.noiseGateEnabled,
+                    sensitivity = cur.wakeSensitivity,
+                    onAudioLevelDb = { rmsDb -> OmCommandCoordinator.updateAudioLevel(rmsDb) },
+                    onPartialTranscript = { text ->
+                        if (WakePhraseMatcher.isEmergencyStop(text)) {
+                            emergencyStop()
+                        } else {
+                            OmCommandCoordinator.updateLiveTranscript(text)
+                        }
+                    },
+                    onFinalTranscript = { text ->
+                        OmCommandCoordinator.updateAudioLevel(-2f)
+                        if (WakePhraseMatcher.isEmergencyStop(text)) {
+                            emergencyStop()
+                        } else {
+                            OmCommandCoordinator.submitCommandAsync(appContext, text)
+                        }
+                    },
+                    onFallbackToAndroid = { _ ->
+                        startAndroidSpeechCapture()
+                    }
                 )
-                return@launch
+            } else {
+                startAndroidSpeechCapture()
             }
+        }
+    }
 
-            destroyInlineRecognizer()
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
-            inlineRecognizer = recognizer
+    private fun startAndroidSpeechCapture() {
+        if (ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            OmCommandCoordinator.setPhase(
+                AssistantPhase.ERROR,
+                errorMessage = "Speech recognition service unavailable on this device. Use the command bar below."
+            )
+            return
+        }
+
+        destroyInlineRecognizer()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+        inlineRecognizer = recognizer
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
@@ -345,7 +406,6 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
             recognizer.startListening(intent)
-        }
     }
 
     // Voice & Background Controls
@@ -367,7 +427,32 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     fun setNoiseGateEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setNoiseGateEnabled(enabled) }
     fun setWakeSensitivity(sensitivity: WakeSensitivity) = viewModelScope.launch { prefsRepo.setWakeSensitivity(sensitivity) }
     fun setLanguageMode(mode: OmLanguageMode) = viewModelScope.launch { prefsRepo.setLanguageMode(mode) }
-    fun setSelectedVoiceId(voiceId: String) = viewModelScope.launch { prefsRepo.setSelectedVoiceId(voiceId) }
+    fun setSelectedVoiceId(voiceId: String) {
+        viewModelScope.launch {
+            if (voiceId.startsWith("elevenlabs:")) {
+                val id = voiceId.removePrefix("elevenlabs:").ifBlank { settings.value.elevenLabsVoiceId }
+                prefsRepo.setElevenLabsAsMainVoice(id)
+            } else {
+                prefsRepo.setSelectedVoiceId(voiceId)
+            }
+        }
+    }
+
+    fun setElevenLabsAsMainVoice(previewAfterSelect: Boolean = true) {
+        viewModelScope.launch {
+            val voiceId = settings.value.elevenLabsVoiceId
+            prefsRepo.setElevenLabsAsMainVoice(voiceId)
+            if (previewAfterSelect) {
+                val option = OmVoiceCatalog.elevenLabsVoiceOption(voiceId)
+                OmCommandCoordinator.previewVoice(
+                    context = appContext,
+                    option = option,
+                    voicePitch = settings.value.voicePitch,
+                    speechRate = settings.value.speechRate
+                )
+            }
+        }
+    }
     fun setVoicePitch(pitch: Float) = viewModelScope.launch { prefsRepo.setVoicePitch(pitch) }
     fun setSpeechRate(rate: Float) = viewModelScope.launch { prefsRepo.setSpeechRate(rate) }
     fun previewVoice(option: OmVoiceOption) {
@@ -492,6 +577,43 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ElevenLabs Voice & Scribe STT Controls
+    fun setElevenLabsEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setElevenLabsEnabled(enabled) }
+    fun setElevenLabsVoiceId(voiceId: String) = viewModelScope.launch { prefsRepo.setElevenLabsVoiceId(voiceId) }
+    fun setElevenLabsStreamingEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setElevenLabsStreamingEnabled(enabled) }
+    fun setElevenLabsSpeed(speed: Float) = viewModelScope.launch { prefsRepo.setElevenLabsSpeed(speed) }
+    fun setElevenLabsStability(stability: Float) = viewModelScope.launch { prefsRepo.setElevenLabsStability(stability) }
+    fun setElevenLabsSimilarity(similarity: Float) = viewModelScope.launch { prefsRepo.setElevenLabsSimilarity(similarity) }
+    fun setElevenLabsSttEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setElevenLabsSttEnabled(enabled) }
+    fun setElevenLabsSttModel(model: String) = viewModelScope.launch { prefsRepo.setElevenLabsSttModel(model) }
+
+    fun saveAndVerifyElevenLabsKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            _elevenLabsVerifyStatus.value = "Please paste a valid ElevenLabs API key (sk_...)."
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingElevenLabs.value = true
+            _elevenLabsVerifyStatus.value = "Verifying ElevenLabs API key..."
+            apiKeyVault.saveElevenLabsApiKey(trimmed)
+            prefsRepo.setElevenLabsAsMainVoice(settings.value.elevenLabsVoiceId)
+            val result = elevenLabsTtsVerifyClient.verifyApiKey(trimmed)
+            _elevenLabsVerifyStatus.value = result.fold(
+                onSuccess = { msg -> "Saved, Encrypted & Set as Main Voice • $msg" },
+                onFailure = { err -> "Saved encrypted & set as Main Voice, verification error: ${err.localizedMessage}" }
+            )
+            _isVerifyingElevenLabs.value = false
+        }
+    }
+
+    fun clearSavedElevenLabsKey() {
+        viewModelScope.launch {
+            apiKeyVault.clearElevenLabsApiKey()
+            _elevenLabsVerifyStatus.value = "ElevenLabs API key removed from Keystore vault."
+        }
+    }
+
     // Automation Center Actions
     fun refreshAccessibilitySnapshot() {
         val svc = OmAccessibilityService.instance
@@ -581,6 +703,7 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissNotificationListenerSetup() { _showNotificationDisclosure.value = false }
 
     private fun destroyInlineRecognizer() {
+        elevenLabsSttClient.stop()
         try {
             inlineRecognizer?.cancel()
             inlineRecognizer?.destroy()
@@ -591,6 +714,7 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         destroyInlineRecognizer()
+        elevenLabsTtsVerifyClient.stopPlayback()
         super.onCleared()
     }
 }

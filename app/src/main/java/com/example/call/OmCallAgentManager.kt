@@ -29,6 +29,7 @@ import com.example.data.OmDatabase
 import com.example.data.OmLanguageMode
 import com.example.data.OmPreferencesRepository
 import com.example.voice.OmCommandCoordinator
+import com.example.voice.OmElevenLabsSttClient
 import com.example.voice.OmTtsEngine
 import com.example.voice.WakePhraseMatcher
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +103,7 @@ object OmCallAgentManager {
     @Volatile
     private var ttsEngine: OmTtsEngine? = null
     private var transcriptRecognizer: SpeechRecognizer? = null
+    private val elevenLabsSttClient by lazy { OmElevenLabsSttClient() }
     private var telephonyCallback: Any? = null
 
     @Suppress("DEPRECATION")
@@ -364,16 +366,8 @@ object OmCallAgentManager {
             }
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            _callState.update {
-                it.copy(statusDetail = "Android SpeechRecognizer is unavailable on this device.")
-            }
-            return
-        }
 
         stopRecipientTranscription()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
-        transcriptRecognizer = recognizer
         _callState.update {
             it.copy(
                 callStatus = OmCallStatus.LISTENING_TRANSCRIPT,
@@ -382,6 +376,61 @@ object OmCallAgentManager {
                 statusDetail = "Listening via speakerphone mic — recipient replies appear below."
             )
         }
+
+        scope.launch {
+            val appCtx = context.applicationContext
+            val prefs = OmPreferencesRepository(appCtx).settingsFlow.first()
+            val elevenKey = ApiKeyVault(appCtx).getElevenLabsApiKey()
+            if (prefs.elevenLabsSttEnabled && !elevenKey.isNullOrBlank()) {
+                elevenLabsSttClient.startStreaming(
+                    context = appCtx,
+                    apiKey = elevenKey,
+                    modelId = prefs.elevenLabsSttModel,
+                    languageCode = prefs.elevenLabsLanguageCode,
+                    noiseGateEnabled = prefs.noiseGateEnabled,
+                    sensitivity = prefs.wakeSensitivity,
+                    onAudioLevelDb = { rmsDb ->
+                        val norm = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+                        _callState.update { it.copy(audioLevel = norm) }
+                    },
+                    onPartialTranscript = { text ->
+                        _callState.update { it.copy(livePartialTranscript = text) }
+                    },
+                    onFinalTranscript = { text ->
+                        _callState.update {
+                            it.copy(
+                                isListeningTranscript = false,
+                                livePartialTranscript = "",
+                                audioLevel = 0f,
+                                callStatus = OmCallStatus.CONNECTED_SPEAKER_RELAY
+                            )
+                        }
+                        handleCapturedRecipientReply(appCtx, text)
+                    },
+                    onFallbackToAndroid = { _ ->
+                        startAndroidCallRecognizer(appCtx, prefs.languageMode.bcp47Tag)
+                    }
+                )
+            } else {
+                startAndroidCallRecognizer(appCtx, prefs.languageMode.bcp47Tag)
+            }
+        }
+    }
+
+    private fun startAndroidCallRecognizer(context: Context, langTag: String) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            _callState.update {
+                it.copy(
+                    isListeningTranscript = false,
+                    callStatus = OmCallStatus.CONNECTED_SPEAKER_RELAY,
+                    statusDetail = "Android SpeechRecognizer is unavailable on this device."
+                )
+            }
+            return
+        }
+
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+        transcriptRecognizer = recognizer
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -439,26 +488,22 @@ object OmCallAgentManager {
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        scope.launch {
-            val langTag = OmPreferencesRepository(context.applicationContext)
-                .settingsFlow.first().languageMode.bcp47Tag
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (langTag == "en-IN") "hi-IN" else langTag)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            }
-            runCatching { recognizer.startListening(intent) }
-                .onFailure {
-                    stopRecipientTranscription()
-                    _callState.update {
-                        it.copy(
-                            isListeningTranscript = false,
-                            statusDetail = "Unable to start speech recognizer while cellular audio is locked by OEM."
-                        )
-                    }
-                }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (langTag == "en-IN") "hi-IN" else langTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
+        runCatching { recognizer.startListening(intent) }
+            .onFailure {
+                stopRecipientTranscription()
+                _callState.update {
+                    it.copy(
+                        isListeningTranscript = false,
+                        statusDetail = "Unable to start speech recognizer while cellular audio is locked by OEM."
+                    )
+                }
+            }
     }
 
     fun handleCapturedRecipientReply(context: Context, replyText: String) {
@@ -479,6 +524,7 @@ object OmCallAgentManager {
     }
 
     fun stopRecipientTranscription() {
+        elevenLabsSttClient.stop()
         runCatching {
             transcriptRecognizer?.cancel()
             transcriptRecognizer?.destroy()

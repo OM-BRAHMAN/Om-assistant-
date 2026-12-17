@@ -29,9 +29,12 @@ data class OmVoiceOption(
 
 object OmVoiceCatalog {
 
-    const val DEFAULT_VOICE_ID = "preset:aarav_in_male"
+    const val DEFAULT_ELEVENLABS_VOICE_ID = "jjObdSBxCdXSCA8AtQ8j"
+    const val DEFAULT_VOICE_ID = "elevenlabs:$DEFAULT_ELEVENLABS_VOICE_ID"
 
     val curatedPresets: List<OmVoiceOption> = listOf(
+        // ElevenLabs Custom Studio Voice (Default Main Voice)
+        elevenLabsVoiceOption(DEFAULT_ELEVENLABS_VOICE_ID),
         // Indian Male
         OmVoiceOption(
             id = "preset:aarav_in_male",
@@ -248,7 +251,32 @@ object OmVoiceCatalog {
             }
     }
 
+    fun elevenLabsVoiceOption(voiceId: String): OmVoiceOption {
+        val clean = voiceId.trim().ifBlank { DEFAULT_ELEVENLABS_VOICE_ID }
+        return OmVoiceOption(
+            id = "elevenlabs:$clean",
+            displayName = if (clean == DEFAULT_ELEVENLABS_VOICE_ID) {
+                "OM Studio Hindi (ElevenLabs Main)"
+            } else {
+                "ElevenLabs Studio ($clean)"
+            },
+            subtitle = "Streaming Hindi & Hinglish • Voice ID $clean • Auto-fallback",
+            category = OmVoiceCategory.INDIAN_MALE,
+            preferredLocaleTag = "hi-IN",
+            defaultPitch = 1.0f,
+            defaultRate = 0.95f,
+            targetGenderHint = "male",
+            preferIndian = true,
+            deviceVoiceName = clean,
+            isNetworkVoice = true
+        )
+    }
+
     fun findOption(selectedVoiceId: String, catalog: List<OmVoiceOption>): OmVoiceOption {
+        if (selectedVoiceId.startsWith("elevenlabs:")) {
+            val customId = selectedVoiceId.removePrefix("elevenlabs:").ifBlank { DEFAULT_ELEVENLABS_VOICE_ID }
+            return catalog.firstOrNull { it.id == selectedVoiceId } ?: elevenLabsVoiceOption(customId)
+        }
         return catalog.firstOrNull { it.id == selectedVoiceId }
             ?: curatedPresets.firstOrNull { it.id == selectedVoiceId }
             ?: curatedPresets.first()

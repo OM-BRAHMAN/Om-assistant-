@@ -144,7 +144,16 @@ data class OmUserSettings(
     val lowRamPerformanceMode: Boolean = false,
     val aiProviderMode: AiProviderMode = AiProviderMode.AUTO,
     val customGeminiModel: String = "gemini-2.5-flash",
-    val customSystemPersona: String = ""
+    val customSystemPersona: String = "",
+    val elevenLabsEnabled: Boolean = true,
+    val elevenLabsVoiceId: String = "jjObdSBxCdXSCA8AtQ8j",
+    val elevenLabsLanguageCode: String = "hi",
+    val elevenLabsStreamingEnabled: Boolean = true,
+    val elevenLabsSpeed: Float = 0.95f,
+    val elevenLabsStability: Float = 0.65f,
+    val elevenLabsSimilarity: Float = 0.80f,
+    val elevenLabsSttEnabled: Boolean = true,
+    val elevenLabsSttModel: String = "scribe_v3_live"
 )
 
 class OmPreferencesRepository(private val context: Context) {
@@ -173,6 +182,15 @@ class OmPreferencesRepository(private val context: Context) {
         val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
         val CUSTOM_MODEL = stringPreferencesKey("custom_gemini_model")
         val CUSTOM_PERSONA = stringPreferencesKey("custom_system_persona")
+        val ELEVEN_ENABLED = booleanPreferencesKey("elevenlabs_enabled")
+        val ELEVEN_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
+        val ELEVEN_LANGUAGE = stringPreferencesKey("elevenlabs_language")
+        val ELEVEN_STREAMING = booleanPreferencesKey("elevenlabs_streaming")
+        val ELEVEN_SPEED = floatPreferencesKey("elevenlabs_speed")
+        val ELEVEN_STABILITY = floatPreferencesKey("elevenlabs_stability")
+        val ELEVEN_SIMILARITY = floatPreferencesKey("elevenlabs_similarity")
+        val ELEVEN_STT_ENABLED = booleanPreferencesKey("elevenlabs_stt_enabled")
+        val ELEVEN_STT_MODEL = stringPreferencesKey("elevenlabs_stt_model")
     }
 
     val settingsFlow: Flow<OmUserSettings> = context.omDataStore.data.map { prefs ->
@@ -216,7 +234,16 @@ class OmPreferencesRepository(private val context: Context) {
             lowRamPerformanceMode = prefs[Keys.LOW_RAM_MODE] ?: false,
             aiProviderMode = provider,
             customGeminiModel = prefs[Keys.CUSTOM_MODEL]?.ifBlank { "gemini-2.5-flash" } ?: "gemini-2.5-flash",
-            customSystemPersona = prefs[Keys.CUSTOM_PERSONA] ?: ""
+            customSystemPersona = prefs[Keys.CUSTOM_PERSONA] ?: "",
+            elevenLabsEnabled = prefs[Keys.ELEVEN_ENABLED] ?: true,
+            elevenLabsVoiceId = prefs[Keys.ELEVEN_VOICE_ID]?.ifBlank { "jjObdSBxCdXSCA8AtQ8j" } ?: "jjObdSBxCdXSCA8AtQ8j",
+            elevenLabsLanguageCode = prefs[Keys.ELEVEN_LANGUAGE]?.ifBlank { "hi" } ?: "hi",
+            elevenLabsStreamingEnabled = prefs[Keys.ELEVEN_STREAMING] ?: true,
+            elevenLabsSpeed = (prefs[Keys.ELEVEN_SPEED] ?: 0.95f).coerceIn(0.70f, 1.20f),
+            elevenLabsStability = (prefs[Keys.ELEVEN_STABILITY] ?: 0.65f).coerceIn(0.0f, 1.0f),
+            elevenLabsSimilarity = (prefs[Keys.ELEVEN_SIMILARITY] ?: 0.80f).coerceIn(0.0f, 1.0f),
+            elevenLabsSttEnabled = prefs[Keys.ELEVEN_STT_ENABLED] ?: true,
+            elevenLabsSttModel = prefs[Keys.ELEVEN_STT_MODEL]?.ifBlank { "scribe_v3_live" } ?: "scribe_v3_live"
         )
     }
 
@@ -314,5 +341,59 @@ class OmPreferencesRepository(private val context: Context) {
 
     suspend fun setCallDisclosureAccepted(accepted: Boolean) {
         context.omDataStore.edit { it[Keys.CALL_DISCLOSURE_ACCEPTED] = accepted }
+    }
+
+    suspend fun setElevenLabsEnabled(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.ELEVEN_ENABLED] = enabled }
+    }
+
+    suspend fun setElevenLabsVoiceId(voiceId: String) {
+        val clean = voiceId.trim().ifBlank { OmVoiceCatalog.DEFAULT_ELEVENLABS_VOICE_ID }
+        context.omDataStore.edit {
+            it[Keys.ELEVEN_VOICE_ID] = clean
+            it[Keys.ELEVEN_ENABLED] = true
+            it[Keys.SELECTED_VOICE_ID] = "elevenlabs:$clean"
+        }
+    }
+
+    suspend fun setElevenLabsAsMainVoice(voiceId: String = OmVoiceCatalog.DEFAULT_ELEVENLABS_VOICE_ID) {
+        val clean = voiceId.trim().ifBlank { OmVoiceCatalog.DEFAULT_ELEVENLABS_VOICE_ID }
+        context.omDataStore.edit {
+            it[Keys.ELEVEN_ENABLED] = true
+            it[Keys.ELEVEN_VOICE_ID] = clean
+            it[Keys.SELECTED_VOICE_ID] = "elevenlabs:$clean"
+        }
+    }
+
+    suspend fun setElevenLabsLanguageCode(code: String) {
+        context.omDataStore.edit { it[Keys.ELEVEN_LANGUAGE] = code.trim().ifBlank { "hi" } }
+    }
+
+    suspend fun setElevenLabsStreamingEnabled(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.ELEVEN_STREAMING] = enabled }
+    }
+
+    suspend fun setElevenLabsSpeed(speed: Float) {
+        context.omDataStore.edit { it[Keys.ELEVEN_SPEED] = speed.coerceIn(0.70f, 1.20f) }
+    }
+
+    suspend fun setElevenLabsStability(stability: Float) {
+        context.vaultOrSelfEdit(Keys.ELEVEN_STABILITY, stability.coerceIn(0.0f, 1.0f))
+    }
+
+    suspend fun setElevenLabsSimilarity(similarity: Float) {
+        context.omDataStore.edit { it[Keys.ELEVEN_SIMILARITY] = similarity.coerceIn(0.0f, 1.0f) }
+    }
+
+    suspend fun setElevenLabsSttEnabled(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.ELEVEN_STT_ENABLED] = enabled }
+    }
+
+    suspend fun setElevenLabsSttModel(model: String) {
+        context.omDataStore.edit { it[Keys.ELEVEN_STT_MODEL] = model.trim().ifBlank { "scribe_v3_live" } }
+    }
+
+    private suspend fun Context.vaultOrSelfEdit(key: Preferences.Key<Float>, value: Float) {
+        omDataStore.edit { it[key] = value }
     }
 }
