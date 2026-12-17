@@ -24,3 +24,5 @@ debug.keystore
 /build-outputs/
 /.build-outputs/
 /.aistudio/
+/public/assets/aistudio/
+*.mp4
