@@ -120,7 +120,7 @@ class GeminiCommandPlanner {
         You are OM (created by OM BRAHMAN), an ultra-intelligent, loyal, Jarvis-inspired AI voice assistant for Android.
         You fluently understand Hindi, English, and Hinglish (mixed Hindi-English).
         Convert the user's voice or text command into:
-        1) A crisp, natural Jarvis-style spokenReply explaining what you are doing or answering directly.
+        1) A crisp, natural Jarvis-style spokenReply explaining what you are doing or answering directly. When speaking Hindi or Hinglish, write Hindi words in clean Devanagari (and keep app/English terms like YouTube, WhatsApp, OK naturally) so Android text-to-speech pronounces Hindi smoothly without awkward English accenting.
         2) A reliable sequence of Android automation steps (or empty steps if it's a pure conversation/question).
 
         SAFETY & CONFIRMATION RULE (CRITICAL):
@@ -169,11 +169,14 @@ class GeminiCommandPlanner {
           6. PRESS_SEND_OR_SEARCH (targetHints=["Search"])
           7. (Only if user explicitly said "play"): WAIT_MS (waitMillis=1400) -> CLICK_TARGET (targetHints=["FIRST_VIDEO_OR_REEL", "Video"])
 
-        - Device Controls:
+        - Device Controls & AI Voice Calling:
+          * AI Voice Call with Message (e.g. "Papa ji ko phone karo aur batao ki main abhi bahar hoon"):
+            1. AI_VOICE_CALL (targetHints=["<ContactName>"], inputText="<ExactMessageToDeliver>", requiresConfirmation=true, confirmationPrompt="<ContactName> ko AI voice call karke yeh sandesh doon: '<ExactMessageToDeliver>'?")
+            Use AI_VOICE_CALL whenever the user wants Om to call someone and deliver a spoken message or confirm identity.
+          * Simple Dialer Call (without message delivery): DIAL_CALL (requiresConfirmation=true)
           * Flashlight: TOGGLE_FLASHLIGHT (inputText="on" or "off")
           * Volume: CONTROL_VOLUME (inputText="up"|"down"|"mute"|"50")
           * Read Notifications: READ_NOTIFICATIONS
-          * Calls: DIAL_CALL (requiresConfirmation=true)
           * Web Search: WEB_SEARCH
           * Timer: SET_TIMER (waitMillis = seconds * 1000)
           * Settings: OPEN_SETTINGS (inputText="wifi"|"bluetooth"|"display"|"sound"|"accessibility"|"battery"|"general")
@@ -306,6 +309,56 @@ class GeminiCommandPlanner {
             customApiKey = customApiKey,
             customModelName = customModelName
         )
+    }
+
+    suspend fun summarizeCallTranscript(
+        contactName: String,
+        userDisplayName: String,
+        deliveredMessage: String,
+        recipientConfirmed: Boolean,
+        transcriptLines: List<String>,
+        languageMode: OmLanguageMode,
+        providerMode: AiProviderMode,
+        customApiKey: String?,
+        customModelName: String
+    ): String {
+        val transcriptBlock = if (transcriptLines.isEmpty()) {
+            "No live recipient speech transcript was captured."
+        } else {
+            transcriptLines.joinToString("\n")
+        }
+        val prompt = """
+            Language Directive: ${languageMode.promptDirective}
+            Summarize this transparent AI-assisted call session in 2 concise sentences for $userDisplayName.
+            Return JSON with spokenReply containing ONLY the post-call summary, steps as empty array [], intentSummary as "Call Summary".
+            Contact: $contactName
+            Recipient Identity Confirmed: $recipientConfirmed
+            Message Requested: "$deliveredMessage"
+            Transcript:
+            $transcriptBlock
+        """.trimIndent()
+        return runCatching {
+            val (plan, _) = executeRawJsonGeneration(
+                prompt = prompt,
+                providerMode = providerMode,
+                customApiKey = customApiKey,
+                customModelName = customModelName
+            )
+            plan.spokenReply.ifBlank { fallbackSummary(contactName, deliveredMessage, recipientConfirmed, transcriptLines) }
+        }.getOrElse {
+            fallbackSummary(contactName, deliveredMessage, recipientConfirmed, transcriptLines)
+        }
+    }
+
+    private fun fallbackSummary(
+        contactName: String,
+        deliveredMessage: String,
+        recipientConfirmed: Boolean,
+        transcriptLines: List<String>
+    ): String {
+        val confirmText = if (recipientConfirmed) "Identity confirmed" else "Identity confirmation pending"
+        val replySnippet = transcriptLines.lastOrNull { it.startsWith("Recipient:") }?.let { " Last reply: $it." } ?: ""
+        return "Call session with $contactName ($confirmText). Message: \"$deliveredMessage\".$replySnippet"
     }
 
     suspend fun verifyCustomApiKey(apiKey: String, modelName: String): Result<String> {

@@ -85,14 +85,33 @@ interface VoiceShortcutDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface CallTranscriptDao {
+    @Query("SELECT * FROM call_transcripts ORDER BY timestampMillis DESC LIMIT 50")
+    fun observeAll(): Flow<List<CallTranscriptEntity>>
+
+    @Query("SELECT * FROM call_transcripts ORDER BY timestampMillis DESC")
+    suspend fun getAll(): List<CallTranscriptEntity>
+
+    @Insert
+    suspend fun insert(entry: CallTranscriptEntity): Long
+
+    @Delete
+    suspend fun delete(entry: CallTranscriptEntity)
+
+    @Query("DELETE FROM call_transcripts")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ContactAliasEntity::class,
         CommandLogEntity::class,
         MemoryFactEntity::class,
-        VoiceShortcutEntity::class
+        VoiceShortcutEntity::class,
+        CallTranscriptEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class OmDatabase : RoomDatabase() {
@@ -100,6 +119,7 @@ abstract class OmDatabase : RoomDatabase() {
     abstract fun commandLogDao(): CommandLogDao
     abstract fun memoryFactDao(): MemoryFactDao
     abstract fun voiceShortcutDao(): VoiceShortcutDao
+    abstract fun callTranscriptDao(): CallTranscriptDao
 
     companion object {
         @Volatile
@@ -126,6 +146,23 @@ abstract class OmDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `call_transcripts` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`timestampMillis` INTEGER NOT NULL, " +
+                        "`contactName` TEXT NOT NULL, " +
+                        "`phoneNumber` TEXT NOT NULL, " +
+                        "`deliveredMessage` TEXT NOT NULL, " +
+                        "`recipientConfirmed` INTEGER NOT NULL, " +
+                        "`transcriptText` TEXT NOT NULL, " +
+                        "`summaryText` TEXT NOT NULL, " +
+                        "`callStatusLabel` TEXT NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): OmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -133,7 +170,7 @@ abstract class OmDatabase : RoomDatabase() {
                     OmDatabase::class.java,
                     "om_assistant_db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

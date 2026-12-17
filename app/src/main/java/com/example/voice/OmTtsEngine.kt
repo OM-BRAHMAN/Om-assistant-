@@ -20,10 +20,14 @@ class OmTtsEngine(context: Context) {
     private val readyDeferred = CompletableDeferred<Boolean>()
     private val pendingUtterances = ConcurrentHashMap<String, () -> Unit>()
 
+    @Volatile
+    private var cachedCatalog: List<OmVoiceOption> = OmVoiceCatalog.curatedPresets
+
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 configureDefaultLocale()
+                cachedCatalog = OmVoiceCatalog.buildCombinedCatalog(tts)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) {
@@ -50,8 +54,8 @@ class OmTtsEngine(context: Context) {
     private fun configureDefaultLocale() {
         val engine = tts ?: return
         val preferredLocales = listOf(
-            Locale.forLanguageTag("en-IN"),
             Locale.forLanguageTag("hi-IN"),
+            Locale.forLanguageTag("en-IN"),
             Locale.US
         )
         for (locale in preferredLocales) {
@@ -62,36 +66,51 @@ class OmTtsEngine(context: Context) {
         }
     }
 
-    private fun selectLocaleForText(text: String, languageHint: String) {
-        val engine = tts ?: return
-        val detectedScriptTag = when {
-            text.any { it in '\u0900'..'\u097F' } -> if (languageHint.startsWith("mr", true)) "mr-IN" else "hi-IN"
-            text.any { it in '\u0980'..'\u09FF' } -> "bn-IN"
-            text.any { it in '\u0B80'..'\u0BFF' } -> "ta-IN"
-            text.any { it in '\u0C00'..'\u0C7F' } -> "te-IN"
-            text.any { it in '\u0A80'..'\u0AFF' } -> "gu-IN"
-            text.any { it in '\u0A00'..'\u0A7F' } -> "pa-IN"
-            text.any { it in '\u0C80'..'\u0CFF' } -> "kn-IN"
-            text.any { it in '\u0D00'..'\u0D7F' } -> "ml-IN"
-            text.any { it in '\u0600'..'\u06FF' } -> "ur-IN"
-            else -> null
+    suspend fun getAvailableVoices(): List<OmVoiceOption> {
+        val ready = withTimeoutOrNull(1800L) { readyDeferred.await() } ?: false
+        val engine = tts
+        if (ready && engine != null) {
+            cachedCatalog = OmVoiceCatalog.buildCombinedCatalog(engine)
         }
+        return cachedCatalog
+    }
 
-        val tag = detectedScriptTag ?: languageHint.ifBlank { "en-IN" }
-        val targetLocale = Locale.forLanguageTag(tag)
-        val result = engine.setLanguage(targetLocale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            val fallbackIn = engine.setLanguage(Locale.forLanguageTag("en-IN"))
-            if (fallbackIn == TextToSpeech.LANG_MISSING_DATA || fallbackIn == TextToSpeech.LANG_NOT_SUPPORTED) {
-                engine.setLanguage(Locale.US)
+    private fun applyUnifiedSelectedVoice(
+        engine: TextToSpeech,
+        option: OmVoiceOption
+    ): Boolean {
+        val resolvedVoice = OmVoiceCatalog.resolveAndroidVoice(engine, option)
+        if (resolvedVoice != null) {
+            val setRes = runCatching { engine.voice = resolvedVoice }.getOrDefault(TextToSpeech.ERROR)
+            if (setRes == TextToSpeech.SUCCESS) {
+                val lang = resolvedVoice.locale?.language.orEmpty()
+                val country = resolvedVoice.locale?.country.orEmpty()
+                return lang.equals("hi", true) || country.equals("IN", true) || option.preferIndian
             }
         }
+
+        // Fallback if OEM engine doesn't expose Voice objects
+        val preferredTag = option.preferredLocaleTag.ifBlank { "hi-IN" }
+        val res = engine.setLanguage(Locale.forLanguageTag(preferredTag))
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val hiRes = engine.setLanguage(Locale.forLanguageTag("hi-IN"))
+            if (hiRes == TextToSpeech.LANG_MISSING_DATA || hiRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val enInRes = engine.setLanguage(Locale.forLanguageTag("en-IN"))
+                if (enInRes == TextToSpeech.LANG_MISSING_DATA || enInRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine.setLanguage(Locale.US)
+                    return false
+                }
+            }
+        }
+        return preferredTag.startsWith("hi", true) || preferredTag.endsWith("IN", true) || option.preferIndian
     }
 
     suspend fun speakAndAwait(
         text: String,
         languageHint: String = "en-IN",
-        speechRate: Float = 1.05f
+        selectedVoiceId: String = OmVoiceCatalog.DEFAULT_VOICE_ID,
+        voicePitch: Float = 1.0f,
+        speechRate: Float = 1.0f
     ) {
         if (text.isBlank()) return
         val isReady = withTimeoutOrNull(2500L) { readyDeferred.await() } ?: false
@@ -101,11 +120,22 @@ class OmTtsEngine(context: Context) {
             return
         }
 
-        selectLocaleForText(text, languageHint)
-        engine.setSpeechRate(speechRate.coerceIn(0.75f, 1.5f))
-        engine.setPitch(0.98f)
+        cachedCatalog = OmVoiceCatalog.buildCombinedCatalog(engine)
+        val selectedOption = OmVoiceCatalog.findOption(selectedVoiceId, cachedCatalog)
+        val supportsHindiPhonetics = applyUnifiedSelectedVoice(engine, selectedOption)
 
-        val estimatedMs = (text.length * 85L).coerceIn(2200L, 14000L)
+        val spokenText = OmHindiSpeechNormalizer.normalizeForSpeech(
+            text = text,
+            allowHindiNormalization = supportsHindiPhonetics || languageHint.startsWith("hi", true)
+        )
+        if (spokenText.isBlank()) return
+
+        val effectivePitch = (selectedOption.defaultPitch * voicePitch).coerceIn(0.65f, 1.50f)
+        val effectiveRate = (speechRate * selectedOption.defaultRate).coerceIn(0.70f, 1.55f)
+        engine.setPitch(effectivePitch)
+        engine.setSpeechRate(effectiveRate)
+
+        val estimatedMs = (spokenText.length * 90L).coerceIn(2400L, 16000L)
         withTimeoutOrNull(estimatedMs) {
             suspendCancellableCoroutine<Unit> { cont ->
                 val utteranceId = UUID.randomUUID().toString()
@@ -116,7 +146,7 @@ class OmTtsEngine(context: Context) {
                     pendingUtterances.remove(utteranceId)
                     engine.stop()
                 }
-                val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                val res = engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                 if (res != TextToSpeech.SUCCESS) {
                     pendingUtterances.remove(utteranceId)
                     if (cont.isActive) cont.resume(Unit)

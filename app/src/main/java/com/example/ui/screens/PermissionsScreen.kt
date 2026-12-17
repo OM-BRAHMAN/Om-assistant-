@@ -15,11 +15,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsPaused
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -52,7 +55,11 @@ fun PermissionsScreen(
     onRequestNotificationListenerSetup: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hasCallPermission: Boolean = false,
+    hasContactsPermission: Boolean = false,
+    hasPhoneStatePermission: Boolean = false,
+    onRequestCallPermissions: () -> Unit = {}
 ) {
     Column(
         modifier = modifier
@@ -170,6 +177,54 @@ fun PermissionsScreen(
                     buttonLabel = if (isBatteryOptimizationIgnored) "Optimal" else "Configure",
                     testTag = "battery_optimization_button",
                     onClick = onOpenBatterySettings
+                )
+            }
+
+            item {
+                PermissionRowCard(
+                    icon = Icons.Filled.Call,
+                    title = "AI Calling Agent (Phone Call)",
+                    subtitle = if (hasCallPermission) {
+                        "Granted — OM can initiate confirmed AI-assisted calls directly."
+                    } else {
+                        "Requested only when using AI Calling Agent; otherwise opens dialer safely."
+                    },
+                    isReady = hasCallPermission,
+                    buttonLabel = if (hasCallPermission) "Ready" else "Grant",
+                    testTag = "grant_call_phone_button",
+                    onClick = onRequestCallPermissions
+                )
+            }
+
+            item {
+                PermissionRowCard(
+                    icon = Icons.Filled.Contacts,
+                    title = "Contacts Lookup",
+                    subtitle = if (hasContactsPermission) {
+                        "Granted — OM resolves saved names like Papa ji, Mom, Boss."
+                    } else {
+                        "Allows OM Calling Agent to identify saved phone numbers."
+                    },
+                    isReady = hasContactsPermission,
+                    buttonLabel = if (hasContactsPermission) "Ready" else "Grant",
+                    testTag = "grant_contacts_button",
+                    onClick = onRequestCallPermissions
+                )
+            }
+
+            item {
+                PermissionRowCard(
+                    icon = Icons.Filled.PhoneInTalk,
+                    title = "Call State Detection",
+                    subtitle = if (hasPhoneStatePermission) {
+                        "Granted — updates live call status and post-call completion summary."
+                    } else {
+                        "Detects when call connects or ends to generate post-call summaries."
+                    },
+                    isReady = hasPhoneStatePermission,
+                    buttonLabel = if (hasPhoneStatePermission) "Ready" else "Grant",
+                    testTag = "grant_phone_state_button",
+                    onClick = onRequestCallPermissions
                 )
             }
         }

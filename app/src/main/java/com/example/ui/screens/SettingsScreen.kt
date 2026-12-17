@@ -15,23 +15,33 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.OmLanguageMode
 import com.example.data.OmUserSettings
+import com.example.security.DeviceSecurityStatus
 import com.example.ui.OmRoute
 import com.example.ui.components.HudGlassCard
 import com.example.ui.components.HudNavActionRow
@@ -40,12 +50,18 @@ import com.example.ui.components.HudNavActionRow
 fun SettingsScreen(
     settings: OmUserSettings,
     hasCustomApiKey: Boolean,
+    deviceSecurityStatus: DeviceSecurityStatus,
+    onUserDisplayNameSave: (String) -> Unit,
     onLanguageModeChange: (OmLanguageMode) -> Unit,
     onConfirmSensitiveChange: (Boolean) -> Unit,
     onLowRamModeChange: (Boolean) -> Unit,
     onNavigate: (OmRoute) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var nameDraft by remember(settings.userDisplayName) {
+        mutableStateOf(settings.userDisplayName)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -68,7 +84,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Security confirmation gates, language preferences, and low-RAM optimization.",
+                    text = "Device security, AI calling identity, confirmation gates, and low-RAM optimization.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -76,9 +92,35 @@ fun SettingsScreen(
 
             item {
                 HudNavActionRow(
+                    icon = Icons.Filled.Lock,
+                    title = "Device Security & Biometric Lock",
+                    subtitle = if (deviceSecurityStatus.isDeviceSecure) {
+                        "${settings.preferredAuthMethod.label} • System lock active"
+                    } else {
+                        "Configure Pattern, PIN, Password, or Biometric verification"
+                    },
+                    badgeText = if (deviceSecurityStatus.isDeviceSecure) "SECURE" else "SETUP",
+                    testTag = "settings_device_security_nav",
+                    onClick = { onNavigate(OmRoute.DEVICE_SECURITY) }
+                )
+            }
+
+            item {
+                HudNavActionRow(
+                    icon = Icons.Filled.Call,
+                    title = "AI Calling Agent & Transcripts",
+                    subtitle = "Smart contact call relay, live STT transcripts, post-call summaries",
+                    badgeText = "CALL AI",
+                    testTag = "settings_call_agent_nav",
+                    onClick = { onNavigate(OmRoute.CALL_AGENT) }
+                )
+            }
+
+            item {
+                HudNavActionRow(
                     icon = Icons.Filled.AdminPanelSettings,
                     title = "Permissions & Battery Controls",
-                    subtitle = "Microphone, Accessibility, Notification Reader, Battery",
+                    subtitle = "Mic, Phone Call, Contacts, Accessibility, Notification Reader, Battery",
                     testTag = "settings_permissions_nav",
                     onClick = { onNavigate(OmRoute.PERMISSIONS) }
                 )
@@ -93,6 +135,46 @@ fun SettingsScreen(
                     testTag = "settings_api_manager_nav",
                     onClick = { onNavigate(OmRoute.API_MANAGER) }
                 )
+            }
+
+            item {
+                HudGlassCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("YOUR CALLER IDENTITY NAME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(
+                        text = "Used when OM introduces itself on AI calls (e.g., \"Kya meri baat ${nameDraft.ifBlank { "OM" }} ke Papa se ho rahi hai?\")",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            label = { Text("Your Name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("user_display_name_input")
+                        )
+                        Button(
+                            onClick = { onUserDisplayNameSave(nameDraft) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("save_user_display_name_button")
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
             }
 
             item {

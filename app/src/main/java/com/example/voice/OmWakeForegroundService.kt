@@ -53,20 +53,32 @@ class OmWakeForegroundService : Service() {
     private var listenMode: ListenMode = ListenMode.PAUSED
     private var currentSensitivity: WakeSensitivity = WakeSensitivity.BALANCED
     private var currentLanguageMode: OmLanguageMode = OmLanguageMode.AUTO
+    private var currentNoiseGateEnabled: Boolean = true
+    private var sessionPeakRmsDb: Float = -2f
+    private var consecutiveIdleCycles: Int = 0
+    private var recognizerIsForCommand: Boolean? = null
     private lateinit var overlayHost: OmFloatingOverlayHost
+    private lateinit var shakeDetector: OmShakeDetector
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForegroundCompat(getString(R.string.wake_notification_listening))
         OmCommandCoordinator.updateServiceFlags(wakeRunning = true)
+        shakeDetector = OmShakeDetector(applicationContext) {
+            OmCommandCoordinator.showOverlay()
+            if (hasRecordAudioPermission()) {
+                triggerManualActivation()
+            }
+        }
         overlayHost = OmFloatingOverlayHost(
             context = applicationContext,
             onActivateMic = { triggerManualActivation() },
             onEmergencyStop = {
                 OmCommandCoordinator.emergencyStop()
                 listenMode = ListenMode.WAKE_PHRASE
-                scheduleListenRestart(400L)
+                consecutiveIdleCycles = 0
+                scheduleListenRestart(800L)
             },
             onSubmitTypedCommand = { cmd ->
                 handleCommandCaptured(cmd)
@@ -80,6 +92,12 @@ class OmWakeForegroundService : Service() {
             ) { state, settings ->
                 currentSensitivity = settings.wakeSensitivity
                 currentLanguageMode = settings.languageMode
+                currentNoiseGateEnabled = settings.noiseGateEnabled
+                shakeDetector.configure(
+                    enabled = settings.shakeEnabled,
+                    sensitivity = settings.shakeSensitivity,
+                    pauseOnScreenOff = true
+                )
                 state.isOverlayVisible && settings.floatingOverlayEnabled
             }.collect { shouldShowOverlay ->
                 if (shouldShowOverlay && overlayHost.canDrawOverlays()) {
@@ -114,16 +132,18 @@ class OmWakeForegroundService : Service() {
             else -> {
                 if (hasRecordAudioPermission()) {
                     serviceScope.launch {
-                        currentSensitivity = OmPreferencesRepository(applicationContext)
-                            .settingsFlow.first().wakeSensitivity
+                        val settings = OmPreferencesRepository(applicationContext).settingsFlow.first()
+                        currentSensitivity = settings.wakeSensitivity
+                        currentNoiseGateEnabled = settings.noiseGateEnabled
                     }
                     if (listenMode == ListenMode.PAUSED) {
                         listenMode = ListenMode.WAKE_PHRASE
+                        consecutiveIdleCycles = 0
                         OmCommandCoordinator.setPhase(
                             AssistantPhase.WAKE_LISTENING,
                             "Listening in background for \"Hey Om\"..."
                         )
-                        scheduleListenRestart(delayMs = 200L)
+                        scheduleListenRestart(delayMs = 450L)
                     }
                 } else {
                     Log.w(TAG, "RECORD_AUDIO missing; pausing wake listener")
@@ -137,6 +157,9 @@ class OmWakeForegroundService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         destroyRecognizer()
+        if (::shakeDetector.isInitialized) {
+            shakeDetector.stop()
+        }
         if (::overlayHost.isInitialized) {
             overlayHost.release()
         }
@@ -184,6 +207,16 @@ class OmWakeForegroundService : Service() {
         }, delayMs)
     }
 
+    private fun nextWakeCooldownMs(): Long {
+        if (!currentNoiseGateEnabled) return 450L
+        consecutiveIdleCycles = (consecutiveIdleCycles + 1).coerceAtMost(4)
+        return when (consecutiveIdleCycles) {
+            1 -> 1500L
+            2 -> 2400L
+            else -> 3600L
+        }
+    }
+
     private fun startListeningOnce(isCommandCapture: Boolean) {
         if (!hasRecordAudioPermission()) {
             listenMode = ListenMode.PAUSED
@@ -195,16 +228,27 @@ class OmWakeForegroundService : Service() {
             return
         }
 
-        destroyRecognizer()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer = recognizer
+        if (speechRecognizer != null && recognizerIsForCommand != isCommandCapture) {
+            destroyRecognizer()
+        }
+
+        sessionPeakRmsDb = -2f
+        val recognizer = speechRecognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
+            speechRecognizer = it
+            recognizerIsForCommand = isCommandCapture
+        }
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
 
             override fun onRmsChanged(rmsdB: Float) {
-                OmCommandCoordinator.updateAudioLevel(rmsdB)
+                if (rmsdB > sessionPeakRmsDb) {
+                    sessionPeakRmsDb = rmsdB
+                }
+                if (isCommandCapture) {
+                    OmCommandCoordinator.updateAudioLevel(rmsdB)
+                }
             }
 
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -215,22 +259,29 @@ class OmWakeForegroundService : Service() {
                 when (error) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                         listenMode = ListenMode.PAUSED
+                        destroyRecognizer()
                         updateNotification("Microphone permission needed")
                     }
 
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleListenRestart(1100L)
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_CLIENT,
+                    SpeechRecognizer.ERROR_AUDIO -> {
+                        destroyRecognizer()
+                        scheduleListenRestart(if (currentNoiseGateEnabled) 2200L else 1100L)
+                    }
 
                     else -> {
                         if (isCommandCapture) {
                             listenMode = ListenMode.WAKE_PHRASE
+                            consecutiveIdleCycles = 0
                             OmCommandCoordinator.setPhase(
                                 AssistantPhase.WAKE_LISTENING,
                                 "Say \"Hey Om\" anytime."
                             )
                             updateNotification(getString(R.string.wake_notification_listening))
-                            scheduleListenRestart(450L)
+                            scheduleListenRestart(1000L)
                         } else {
-                            scheduleListenRestart(450L)
+                            scheduleListenRestart(nextWakeCooldownMs())
                         }
                     }
                 }
@@ -244,26 +295,26 @@ class OmWakeForegroundService : Service() {
                 if (WakePhraseMatcher.isEmergencyStop(top)) {
                     OmCommandCoordinator.emergencyStop()
                     listenMode = ListenMode.WAKE_PHRASE
-                    scheduleListenRestart(400L)
+                    consecutiveIdleCycles = 0
+                    scheduleListenRestart(900L)
                     return
                 }
 
                 if (isCommandCapture) {
                     OmCommandCoordinator.updateLiveTranscript(top)
-                } else if (WakePhraseMatcher.matchesWakePhrase(top, currentSensitivity)) {
-                    handleWakeTriggered(top)
                 }
             }
 
             override fun onResults(results: Bundle?) {
                 OmCommandCoordinator.updateAudioLevel(-2f)
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val top = matches?.firstOrNull().orEmpty()
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                val top = matches.firstOrNull().orEmpty()
 
                 if (WakePhraseMatcher.isEmergencyStop(top)) {
                     OmCommandCoordinator.emergencyStop()
                     listenMode = ListenMode.WAKE_PHRASE
-                    scheduleListenRestart(400L)
+                    consecutiveIdleCycles = 0
+                    scheduleListenRestart(900L)
                     return
                 }
 
@@ -272,20 +323,32 @@ class OmWakeForegroundService : Service() {
                         handleCommandCaptured(top)
                     } else {
                         listenMode = ListenMode.WAKE_PHRASE
+                        consecutiveIdleCycles = 0
                         OmCommandCoordinator.setPhase(AssistantPhase.WAKE_LISTENING)
                         updateNotification(getString(R.string.wake_notification_listening))
-                        scheduleListenRestart(350L)
+                        scheduleListenRestart(1000L)
                     }
                 } else {
-                    if (WakePhraseMatcher.matchesWakePhrase(top, currentSensitivity)) {
-                        val trailing = WakePhraseMatcher.extractCommandAfterWake(top, currentSensitivity)
+                    val passesGate = WakePhraseMatcher.passesNoiseGate(
+                        peakRmsDb = sessionPeakRmsDb,
+                        sensitivity = currentSensitivity,
+                        noiseGateEnabled = currentNoiseGateEnabled
+                    )
+                    val matchedCandidate = if (passesGate) {
+                        matches.firstOrNull { WakePhraseMatcher.matchesWakePhrase(it, currentSensitivity) }
+                    } else {
+                        null
+                    }
+                    if (matchedCandidate != null) {
+                        consecutiveIdleCycles = 0
+                        val trailing = WakePhraseMatcher.extractCommandAfterWake(matchedCandidate, currentSensitivity)
                         if (trailing.length >= 4) {
                             handleWakeWithInlineCommand(trailing)
                         } else {
-                            handleWakeTriggered(top)
+                            handleWakeTriggered(matchedCandidate)
                         }
                     } else {
-                        scheduleListenRestart(300L)
+                        scheduleListenRestart(nextWakeCooldownMs())
                     }
                 }
             }
@@ -299,11 +362,14 @@ class OmWakeForegroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLocale)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentLanguageMode == OmLanguageMode.AUTO) "hi-IN" else speechLocale)
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, isCommandCapture)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             if (isCommandCapture) {
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+            } else {
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
             }
         }
 
@@ -311,7 +377,8 @@ class OmWakeForegroundService : Service() {
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "startListening failed", e)
-            scheduleListenRestart(1200L)
+            destroyRecognizer()
+            scheduleListenRestart(2400L)
         }
     }
 
@@ -380,6 +447,7 @@ class OmWakeForegroundService : Service() {
         } catch (_: Exception) {
         }
         speechRecognizer = null
+        recognizerIsForCommand = null
     }
 
     private fun hasRecordAudioPermission(): Boolean {

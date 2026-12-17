@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,14 +72,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.automation.OmSystemActions
+import com.example.security.OmDeviceSecurityManager
 import com.example.ui.OmMainViewModel
 import com.example.ui.OmRoute
 import com.example.ui.components.OmFloatingPopupCard
 import com.example.ui.screens.AiBrainScreen
 import com.example.ui.screens.ApiManagerScreen
 import com.example.ui.screens.AutomationCenterScreen
+import com.example.ui.screens.CallConversationScreen
 import com.example.ui.screens.CommandHistoryScreen
 import com.example.ui.screens.ContactAliasesScreen
+import com.example.ui.screens.DeviceSecurityScreen
 import com.example.ui.screens.HomeHudScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.PermissionsScreen
@@ -85,6 +90,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceControlScreen
 import com.example.ui.theme.OmJarvisTheme
 import com.example.voice.OmCommandCoordinator
+import com.example.voice.OmShakeDetector
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,6 +105,16 @@ class MainActivity : ComponentActivity() {
                 OmAssistantRoot()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        OmDeviceSecurityManager.attachActivity(this)
+    }
+
+    override fun onStop() {
+        OmDeviceSecurityManager.detachActivity(this)
+        super.onStop()
     }
 }
 
@@ -119,6 +135,7 @@ fun OmAssistantRoot(
 
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
     val aliases by viewModel.aliases.collectAsStateWithLifecycle()
     val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
     val frequentCommands by viewModel.frequentCommands.collectAsStateWithLifecycle()
@@ -133,6 +150,10 @@ fun OmAssistantRoot(
     val mediaVolumePercent by viewModel.mediaVolumePercent.collectAsStateWithLifecycle()
     val isBatteryOptIgnored by viewModel.isBatteryOptimizedIgnored.collectAsStateWithLifecycle()
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
+    val deviceSecurityStatus by viewModel.deviceSecurityStatus.collectAsStateWithLifecycle()
+    val authTestFeedback by viewModel.authTestFeedback.collectAsStateWithLifecycle()
+    val callState by viewModel.callState.collectAsStateWithLifecycle()
+    val callTranscripts by viewModel.callTranscripts.collectAsStateWithLifecycle()
     val currentRoute by viewModel.currentRoute.collectAsStateWithLifecycle()
     val commandInput by viewModel.commandInput.collectAsStateWithLifecycle()
     val showAccessibilityDisclosure by viewModel.showAccessibilityDisclosure.collectAsStateWithLifecycle()
@@ -160,6 +181,33 @@ fun OmAssistantRoot(
         )
     }
 
+    var hasCallPhonePermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CALL_PHONE
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var hasContactsPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var hasPhoneStatePermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -175,24 +223,98 @@ fun OmAssistantRoot(
         hasNotificationPermission = granted
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasCallPhonePermission = result[Manifest.permission.CALL_PHONE] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        hasContactsPermission = result[Manifest.permission.READ_CONTACTS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        hasPhoneStatePermission = result[Manifest.permission.READ_PHONE_STATE] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        hasMicPermission = result[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val legacyCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        OmDeviceSecurityManager.onLegacyCredentialResult(activityResult.resultCode == Activity.RESULT_OK)
+    }
+
+    val foregroundShakeDetector = remember(context) {
+        OmShakeDetector(context.applicationContext) {
+            OmCommandCoordinator.showOverlay()
+            viewModel.onOrbClicked(
                 hasMicPermission = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    hasNotificationPermission = ContextCompat.checkSelfPermission(
+                ) == PackageManager.PERMISSION_GRANTED,
+                onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, settings.shakeEnabled, settings.shakeSensitivity, sessionState.isWakeServiceRunning) {
+        val shouldRunForegroundShake = settings.shakeEnabled && !sessionState.isWakeServiceRunning
+        foregroundShakeDetector.configure(
+            enabled = shouldRunForegroundShake,
+            sensitivity = settings.shakeSensitivity,
+            pauseOnScreenOff = true
+        )
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasMicPermission = ContextCompat.checkSelfPermission(
                         context,
-                        Manifest.permission.POST_NOTIFICATIONS
+                        Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
+                    hasCallPhonePermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CALL_PHONE
+                    ) == PackageManager.PERMISSION_GRANTED
+                    hasContactsPermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.READ_CONTACTS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    hasPhoneStatePermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.READ_PHONE_STATE
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        hasNotificationPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                    viewModel.refreshSystemStatuses()
+                    foregroundShakeDetector.configure(
+                        enabled = settings.shakeEnabled && !sessionState.isWakeServiceRunning,
+                        sensitivity = settings.shakeSensitivity,
+                        pauseOnScreenOff = true
+                    )
                 }
-                viewModel.refreshSystemStatuses()
+
+                Lifecycle.Event.ON_PAUSE -> {
+                    foregroundShakeDetector.stop()
+                }
+
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            foregroundShakeDetector.stop()
+        }
+    }
+
+    var wasCallActive by remember { mutableStateOf(false) }
+    LaunchedEffect(callState.isActive) {
+        if (callState.isActive && !wasCallActive) {
+            viewModel.navigateTo(OmRoute.CALL_AGENT)
+        }
+        wasCallActive = callState.isActive
     }
 
     BackHandler(enabled = currentRoute != OmRoute.HOME) {
@@ -205,6 +327,17 @@ fun OmAssistantRoot(
 
     val requestMic = {
         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    val requestCallPermissions = {
+        callPermissionsLauncher.launch(
+            arrayOf(
+                Manifest.permission.CALL_PHONE,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.RECORD_AUDIO
+            )
+        )
     }
 
     val requestNotifications = {
@@ -273,18 +406,26 @@ fun OmAssistantRoot(
                             onToggleWakeService = toggleWakeWithPermissions,
                             onOpenPermissions = { viewModel.navigateTo(OmRoute.PERMISSIONS) },
                             onEmergencyStop = viewModel::emergencyStop,
-                            onConfirmSensitive = viewModel::confirmSensitiveAction
+                            onConfirmSensitive = viewModel::confirmSensitiveAction,
+                            callState = callState,
+                            onOpenCallAgent = { viewModel.navigateTo(OmRoute.CALL_AGENT) }
                         )
 
                         OmRoute.VOICE_CONTROL -> VoiceControlScreen(
                             sessionState = sessionState,
                             settings = settings,
+                            availableVoices = availableVoices,
                             hasMicPermission = hasMicPermission,
                             onToggleWakeService = toggleWakeWithPermissions,
                             onFloatingOverlayChange = viewModel::setFloatingOverlayEnabled,
                             onConversationModeChange = viewModel::setConversationMode,
                             onBargeInChange = viewModel::setBargeInEnabled,
+                            onNoiseGateChange = viewModel::setNoiseGateEnabled,
                             onWakeSensitivityChange = viewModel::setWakeSensitivity,
+                            onVoiceSelected = viewModel::setSelectedVoiceId,
+                            onPreviewVoice = viewModel::previewVoice,
+                            onRefreshVoices = viewModel::refreshAvailableVoices,
+                            onVoicePitchChange = viewModel::setVoicePitch,
                             onSpeechRateChange = viewModel::setSpeechRate,
                             onTestBatayoActivation = {
                                 viewModel.onOrbClicked(
@@ -293,7 +434,10 @@ fun OmAssistantRoot(
                                 )
                             },
                             onPreviewFloatingPopup = viewModel::openFloatingOverlay,
-                            onEmergencyStop = viewModel::emergencyStop
+                            onEmergencyStop = viewModel::emergencyStop,
+                            shakeHardwareAvailable = foregroundShakeDetector.isHardwareAvailable(),
+                            onShakeEnabledChange = viewModel::setShakeEnabled,
+                            onShakeSensitivityChange = viewModel::setShakeSensitivity
                         )
 
                         OmRoute.AUTOMATION_CENTER -> AutomationCenterScreen(
@@ -323,12 +467,15 @@ fun OmAssistantRoot(
                             onSpeakProgressChange = viewModel::setSpeakStepProgress,
                             onSaveCustomPersona = viewModel::setCustomSystemPersona,
                             onClearContext = viewModel::clearConversationContext,
-                            onNavigate = viewModel::navigateTo
+                            onNavigate = viewModel::navigateTo,
+                            callHistoryCount = callTranscripts.size
                         )
 
                         OmRoute.SETTINGS -> SettingsScreen(
                             settings = settings,
                             hasCustomApiKey = hasCustomApiKey,
+                            deviceSecurityStatus = deviceSecurityStatus,
+                            onUserDisplayNameSave = viewModel::setUserDisplayName,
                             onLanguageModeChange = viewModel::setLanguageMode,
                             onConfirmSensitiveChange = viewModel::setConfirmSensitiveActions,
                             onLowRamModeChange = viewModel::setLowRamPerformanceMode,
@@ -401,6 +548,51 @@ fun OmAssistantRoot(
                             onOpenBatterySettings = {
                                 OmSystemActions.openSettingsScreen(context, "battery")
                             },
+                            onBack = viewModel::navigateBack,
+                            hasCallPermission = hasCallPhonePermission,
+                            hasContactsPermission = hasContactsPermission,
+                            hasPhoneStatePermission = hasPhoneStatePermission,
+                            onRequestCallPermissions = requestCallPermissions
+                        )
+
+                        OmRoute.DEVICE_SECURITY -> DeviceSecurityScreen(
+                            settings = settings,
+                            securityStatus = deviceSecurityStatus,
+                            authTestFeedback = authTestFeedback,
+                            onAuthMethodSelected = viewModel::setPreferredAuthMethod,
+                            onRequireAuthSensitiveChange = viewModel::setRequireAuthForSensitiveActions,
+                            onTestSystemAuth = {
+                                viewModel.testSystemAuthentication { intent ->
+                                    legacyCredentialLauncher.launch(intent)
+                                }
+                            },
+                            onOpenSecuritySettings = viewModel::openAndroidSecuritySettings,
+                            onBack = viewModel::navigateBack
+                        )
+
+                        OmRoute.CALL_AGENT -> CallConversationScreen(
+                            callState = callState,
+                            userDisplayName = settings.userDisplayName,
+                            aliases = aliases,
+                            callTranscripts = callTranscripts,
+                            hasCallPermission = hasCallPhonePermission,
+                            hasContactsPermission = hasContactsPermission,
+                            hasPhoneStatePermission = hasPhoneStatePermission,
+                            hasMicPermission = hasMicPermission,
+                            onRequestCallPermissions = requestCallPermissions,
+                            onStartQuickCall = { contactQuery, message ->
+                                viewModel.startQuickAiCall(contactQuery, message) { intent ->
+                                    legacyCredentialLauncher.launch(intent)
+                                }
+                            },
+                            onSpeakIntro = viewModel::speakCallIntro,
+                            onConfirmRecipientAndDeliver = viewModel::confirmCallRecipientAndDeliver,
+                            onToggleSpeakerphone = viewModel::toggleCallSpeakerphone,
+                            onStartListeningReply = viewModel::startCallTranscriptListening,
+                            onStopListeningReply = viewModel::stopCallTranscriptListening,
+                            onFinishAndSummarize = viewModel::finishCallSession,
+                            onDeleteTranscript = viewModel::deleteCallTranscript,
+                            onClearAllTranscripts = viewModel::clearAllCallTranscripts,
                             onBack = viewModel::navigateBack
                         )
                     }

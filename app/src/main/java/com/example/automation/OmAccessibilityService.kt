@@ -118,7 +118,7 @@ class OmAccessibilityService : AccessibilityService() {
                 ok to if (ok) "Returned home" else "Home action failed"
             }
 
-            AutomationStepType.DIAL_CALL -> {
+            AutomationStepType.DIAL_CALL, AutomationStepType.AI_VOICE_CALL -> {
                 val target = step.inputText.ifBlank { step.targetHints.firstOrNull().orEmpty() }
                 val ok = OmSystemActions.dialNumber(this, target)
                 ok to if (ok) "Opened dialer for $target" else "Could not open dialer"

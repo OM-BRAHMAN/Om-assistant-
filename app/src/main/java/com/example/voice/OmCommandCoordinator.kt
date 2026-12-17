@@ -15,12 +15,14 @@ import com.example.ai.StepExecutionStatus
 import com.example.automation.OmAccessibilityService
 import com.example.automation.OmNotificationListenerService
 import com.example.automation.OmSystemActions
+import com.example.call.OmCallAgentManager
 import com.example.data.ApiKeyVault
 import com.example.data.CommandLogEntity
 import com.example.data.MemoryFactEntity
 import com.example.data.OmDatabase
 import com.example.data.OmPreferencesRepository
 import com.example.data.OmUserSettings
+import com.example.security.OmDeviceSecurityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +68,33 @@ object OmCommandCoordinator {
     fun getPlanner(): GeminiCommandPlanner {
         return planner ?: synchronized(this) {
             planner ?: GeminiCommandPlanner().also { planner = it }
+        }
+    }
+
+    suspend fun getAvailableVoices(context: Context): List<OmVoiceOption> {
+        return getTts(context).getAvailableVoices()
+    }
+
+    fun previewVoice(
+        context: Context,
+        option: OmVoiceOption,
+        voicePitch: Float,
+        speechRate: Float
+    ) {
+        scope.launch {
+            getTts(context).stop()
+            val sample = if (option.preferIndian) {
+                "नमस्ते बॉस, मैं OM हूँ। Ready for your Hindi and English commands."
+            } else {
+                "Hello boss, I am OM. मैं हिंदी और English दोनों में आपकी मदद के लिए तैयार हूँ।"
+            }
+            getTts(context).speakAndAwait(
+                text = sample,
+                languageHint = option.preferredLocaleTag,
+                selectedVoiceId = option.id,
+                voicePitch = voicePitch,
+                speechRate = speechRate
+            )
         }
     }
 
@@ -198,6 +227,8 @@ object OmCommandCoordinator {
         getTts(context).speakAndAwait(
             text = "Batayo",
             languageHint = prefs.languageMode.bcp47Tag,
+            selectedVoiceId = prefs.selectedVoiceId,
+            voicePitch = prefs.voicePitch,
             speechRate = prefs.speechRate
         )
         _sessionState.update {
@@ -326,11 +357,26 @@ object OmCommandCoordinator {
             var failureReason: String? = null
             var userCancelledSensitive = false
 
-            if (plan.steps.isNotEmpty()) {
+            val screenLocked = OmDeviceSecurityManager.isScreenLocked(context)
+            _sessionState.update { it.copy(isDeviceLocked = screenLocked) }
+
+            if (plan.steps.isNotEmpty() && screenLocked && !OmDeviceSecurityManager.isPlanPermittedWhileLocked(plan.steps)) {
+                val lockNotice = "Phone locked hai. Privacy ke liye yeh command chalane se pehle apna system screen lock unlock karein."
+                allSucceeded = false
+                failureReason = lockNotice
+                _sessionState.update { current ->
+                    current.copy(
+                        liveSteps = current.liveSteps.map { it.copy(status = StepExecutionStatus.FAILED, detail = "Requires system unlock") },
+                        spokenOutput = lockNotice
+                    )
+                }
+            } else if (plan.steps.isNotEmpty()) {
                 if (settings.speakStepProgress) {
                     getTts(context).speakAndAwait(
                         text = plan.spokenReply,
                         languageHint = plan.replyLanguage,
+                        selectedVoiceId = settings.selectedVoiceId,
+                        voicePitch = settings.voicePitch,
                         speechRate = settings.speechRate
                     )
                 }
@@ -365,6 +411,8 @@ object OmCommandCoordinator {
                         getTts(context).speakAndAwait(
                             text = confirmMsg,
                             languageHint = plan.replyLanguage,
+                            selectedVoiceId = settings.selectedVoiceId,
+                            voicePitch = settings.voicePitch,
                             speechRate = settings.speechRate
                         )
 
@@ -379,12 +427,29 @@ object OmCommandCoordinator {
                             failureReason = "Action cancelled before sending."
                             break
                         }
+
+                        if (settings.requireAuthForSensitiveActions) {
+                            val (authOk, authMsg) = OmDeviceSecurityManager.authenticateWithSystemCredential(
+                                context = context,
+                                title = "Verify Identity for OM Action",
+                                subtitle = step.description,
+                                preferredMethod = settings.preferredAuthMethod
+                            )
+                            if (!authOk) {
+                                updateStepStatus(i, StepExecutionStatus.FAILED, authMsg)
+                                allSucceeded = false
+                                userCancelledSensitive = true
+                                failureReason = authMsg
+                                break
+                            }
+                        }
+
                         _sessionState.update { it.copy(phase = AssistantPhase.EXECUTING_ACTIONS) }
                     }
 
                     updateStepStatus(i, StepExecutionStatus.RUNNING, "Running...")
                     _sessionState.update { it.copy(activeStepLabel = step.description) }
-                    val (ok, detail) = executeSingleStep(context, accService, step)
+                    val (ok, detail) = executeSingleStep(context, accService, step, settings)
 
                     if (ok) {
                         updateStepStatus(i, StepExecutionStatus.SUCCEEDED, detail)
@@ -474,6 +539,8 @@ object OmCommandCoordinator {
             getTts(context).speakAndAwait(
                 text = finalSpeech,
                 languageHint = plan.replyLanguage,
+                selectedVoiceId = settings.selectedVoiceId,
+                voicePitch = settings.voicePitch,
                 speechRate = settings.speechRate
             )
 
@@ -493,14 +560,14 @@ object OmCommandCoordinator {
             return shouldContinue
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI planning timed out", e)
-            handleFailure(context, trimmed, "Request timed out. Network check karke dobara bolein.", settings.speechRate, db)
+            handleFailure(context, trimmed, "Request timed out. Network check karke dobara bolein.", settings, db)
             return false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Command planning or execution failed", e)
             val msg = e.localizedMessage ?: "AI request failed."
-            handleFailure(context, trimmed, msg, settings.speechRate, db)
+            handleFailure(context, trimmed, msg, settings, db)
             return false
         }
     }
@@ -528,7 +595,7 @@ object OmCommandCoordinator {
             )
             if (recoveryPlan.steps.isEmpty()) return false
             for (recStep in recoveryPlan.steps.take(3)) {
-                val (ok, _) = executeSingleStep(context, accService, recStep)
+                val (ok, _) = executeSingleStep(context, accService, recStep, settings)
                 if (!ok && !recStep.optional) return false
                 delay(180L)
             }
@@ -553,14 +620,16 @@ object OmCommandCoordinator {
                 descLower.contains("post comment") ||
                 descLower.contains("buy") ||
                 descLower.contains("purchase"))
-        return isSendOrPost || step.stepType == AutomationStepType.DIAL_CALL
+        return isSendOrPost ||
+            step.stepType == AutomationStepType.DIAL_CALL ||
+            step.stepType == AutomationStepType.AI_VOICE_CALL
     }
 
     private suspend fun handleFailure(
         context: Context,
         commandText: String,
         message: String,
-        speechRate: Float,
+        settings: OmUserSettings,
         db: OmDatabase
     ) {
         OmAudioFeedback.playErrorChime()
@@ -584,8 +653,10 @@ object OmCommandCoordinator {
         )
         getTts(context).speakAndAwait(
             text = message,
-            languageHint = "en-IN",
-            speechRate = speechRate
+            languageHint = settings.languageMode.bcp47Tag,
+            selectedVoiceId = settings.selectedVoiceId,
+            voicePitch = settings.voicePitch,
+            speechRate = settings.speechRate
         )
         scheduleAutoMinimize(2600L)
     }
@@ -593,8 +664,22 @@ object OmCommandCoordinator {
     private suspend fun executeSingleStep(
         context: Context,
         accService: OmAccessibilityService?,
-        step: AutomationStep
+        step: AutomationStep,
+        settings: OmUserSettings
     ): Pair<Boolean, String> {
+        if (step.stepType == AutomationStepType.AI_VOICE_CALL) {
+            val contactHint = step.targetHints.firstOrNull().orEmpty().ifBlank { "Contact" }
+            val resolved = OmCallAgentManager.resolveContact(context, contactHint)
+            val result = OmCallAgentManager.startCallSession(
+                context = context,
+                contact = resolved,
+                messageToDeliver = step.inputText,
+                userDisplayName = settings.userDisplayName
+            )
+            _sessionState.update { it.copy(hasActiveCallSession = true) }
+            return result
+        }
+
         if (accService != null) {
             return accService.executeStep(step)
         }
@@ -610,7 +695,9 @@ object OmCommandCoordinator {
             }
             AutomationStepType.DIAL_CALL -> {
                 val target = step.inputText.ifBlank { step.targetHints.firstOrNull().orEmpty() }
-                val ok = OmSystemActions.dialNumber(context, target)
+                val resolved = OmCallAgentManager.resolveContact(context, target)
+                val dialTarget = resolved.phoneNumber.ifBlank { target }
+                val ok = OmSystemActions.dialNumber(context, dialTarget)
                 ok to if (ok) "Opened dialer" else "Dialer failed"
             }
             AutomationStepType.WEB_SEARCH -> {

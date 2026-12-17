@@ -40,3 +40,16 @@ data class VoiceShortcutEntity(
     val usageCount: Int = 0,
     val lastUsedMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "call_transcripts")
+data class CallTranscriptEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val contactName: String,
+    val phoneNumber: String,
+    val deliveredMessage: String,
+    val recipientConfirmed: Boolean,
+    val transcriptText: String,
+    val summaryText: String,
+    val callStatusLabel: String
+)

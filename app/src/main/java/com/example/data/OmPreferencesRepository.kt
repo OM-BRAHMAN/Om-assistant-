@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import com.example.security.OmAuthMethod
+import com.example.voice.OmVoiceCatalog
+import com.example.voice.ShakeSensitivity
 
 private val Context.omDataStore: DataStore<Preferences> by preferencesDataStore(name = "om_settings")
 
@@ -118,10 +121,19 @@ enum class AiProviderMode(val label: String, val description: String) {
 }
 
 data class OmUserSettings(
+    val userDisplayName: String = "OM",
     val wakeServiceEnabled: Boolean = false,
     val floatingOverlayEnabled: Boolean = true,
+    val shakeEnabled: Boolean = false,
+    val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
     val languageMode: OmLanguageMode = OmLanguageMode.AUTO,
-    val speechRate: Float = 1.05f,
+    val selectedVoiceId: String = OmVoiceCatalog.DEFAULT_VOICE_ID,
+    val voicePitch: Float = 1.0f,
+    val speechRate: Float = 1.0f,
+    val noiseGateEnabled: Boolean = true,
+    val preferredAuthMethod: OmAuthMethod = OmAuthMethod.BIOMETRIC,
+    val requireAuthForSensitiveActions: Boolean = false,
+    val callDisclosureAccepted: Boolean = false,
     val accessibilityDisclosureAccepted: Boolean = false,
     val conversationModeEnabled: Boolean = true,
     val bargeInEnabled: Boolean = true,
@@ -137,10 +149,19 @@ data class OmUserSettings(
 
 class OmPreferencesRepository(private val context: Context) {
     private object Keys {
+        val USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
         val WAKE_SERVICE_ENABLED = booleanPreferencesKey("wake_service_enabled")
         val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
+        val SHAKE_ENABLED = booleanPreferencesKey("shake_enabled")
+        val SHAKE_SENSITIVITY = stringPreferencesKey("shake_sensitivity")
         val LANGUAGE_MODE = stringPreferencesKey("language_mode")
+        val SELECTED_VOICE_ID = stringPreferencesKey("selected_voice_id")
+        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
+        val NOISE_GATE_ENABLED = booleanPreferencesKey("noise_gate_enabled")
+        val PREFERRED_AUTH_METHOD = stringPreferencesKey("preferred_auth_method")
+        val REQUIRE_AUTH_SENSITIVE = booleanPreferencesKey("require_auth_sensitive")
+        val CALL_DISCLOSURE_ACCEPTED = booleanPreferencesKey("call_disclosure_accepted")
         val ACCESSIBILITY_DISCLOSURE = booleanPreferencesKey("accessibility_disclosure_accepted")
         val CONVERSATION_MODE = booleanPreferencesKey("conversation_mode_enabled")
         val BARGE_IN = booleanPreferencesKey("barge_in_enabled")
@@ -161,14 +182,30 @@ class OmPreferencesRepository(private val context: Context) {
         val sensName = prefs[Keys.WAKE_SENSITIVITY] ?: WakeSensitivity.BALANCED.name
         val sens = WakeSensitivity.entries.firstOrNull { it.name == sensName } ?: WakeSensitivity.BALANCED
 
+        val shakeSensName = prefs[Keys.SHAKE_SENSITIVITY] ?: ShakeSensitivity.MEDIUM.name
+        val shakeSens = ShakeSensitivity.entries.firstOrNull { it.name == shakeSensName } ?: ShakeSensitivity.MEDIUM
+
+        val authMethodName = prefs[Keys.PREFERRED_AUTH_METHOD] ?: OmAuthMethod.BIOMETRIC.name
+        val authMethod = OmAuthMethod.entries.firstOrNull { it.name == authMethodName } ?: OmAuthMethod.BIOMETRIC
+
         val providerName = prefs[Keys.AI_PROVIDER_MODE] ?: AiProviderMode.AUTO.name
         val provider = AiProviderMode.entries.firstOrNull { it.name == providerName } ?: AiProviderMode.AUTO
 
         OmUserSettings(
+            userDisplayName = prefs[Keys.USER_DISPLAY_NAME]?.ifBlank { "OM" } ?: "OM",
             wakeServiceEnabled = prefs[Keys.WAKE_SERVICE_ENABLED] ?: false,
             floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY_ENABLED] ?: true,
+            shakeEnabled = prefs[Keys.SHAKE_ENABLED] ?: false,
+            shakeSensitivity = shakeSens,
             languageMode = mode,
-            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.05f).coerceIn(0.75f, 1.5f),
+            selectedVoiceId = prefs[Keys.SELECTED_VOICE_ID]?.ifBlank { OmVoiceCatalog.DEFAULT_VOICE_ID }
+                ?: OmVoiceCatalog.DEFAULT_VOICE_ID,
+            voicePitch = (prefs[Keys.VOICE_PITCH] ?: 1.0f).coerceIn(0.80f, 1.25f),
+            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.0f).coerceIn(0.75f, 1.45f),
+            noiseGateEnabled = prefs[Keys.NOISE_GATE_ENABLED] ?: true,
+            preferredAuthMethod = authMethod,
+            requireAuthForSensitiveActions = prefs[Keys.REQUIRE_AUTH_SENSITIVE] ?: false,
+            callDisclosureAccepted = prefs[Keys.CALL_DISCLOSURE_ACCEPTED] ?: false,
             accessibilityDisclosureAccepted = prefs[Keys.ACCESSIBILITY_DISCLOSURE] ?: false,
             conversationModeEnabled = prefs[Keys.CONVERSATION_MODE] ?: true,
             bargeInEnabled = prefs[Keys.BARGE_IN] ?: true,
@@ -195,8 +232,20 @@ class OmPreferencesRepository(private val context: Context) {
         context.omDataStore.edit { it[Keys.LANGUAGE_MODE] = mode.name }
     }
 
+    suspend fun setSelectedVoiceId(voiceId: String) {
+        context.omDataStore.edit { it[Keys.SELECTED_VOICE_ID] = voiceId.ifBlank { OmVoiceCatalog.DEFAULT_VOICE_ID } }
+    }
+
+    suspend fun setVoicePitch(pitch: Float) {
+        context.omDataStore.edit { it[Keys.VOICE_PITCH] = pitch.coerceIn(0.80f, 1.25f) }
+    }
+
     suspend fun setSpeechRate(rate: Float) {
-        context.omDataStore.edit { it[Keys.SPEECH_RATE] = rate.coerceIn(0.75f, 1.5f) }
+        context.omDataStore.edit { it[Keys.SPEECH_RATE] = rate.coerceIn(0.75f, 1.45f) }
+    }
+
+    suspend fun setNoiseGateEnabled(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.NOISE_GATE_ENABLED] = enabled }
     }
 
     suspend fun setAccessibilityDisclosureAccepted(accepted: Boolean) {
@@ -241,5 +290,29 @@ class OmPreferencesRepository(private val context: Context) {
 
     suspend fun setCustomSystemPersona(persona: String) {
         context.omDataStore.edit { it[Keys.CUSTOM_PERSONA] = persona }
+    }
+
+    suspend fun setUserDisplayName(name: String) {
+        context.omDataStore.edit { it[Keys.USER_DISPLAY_NAME] = name.trim().ifBlank { "OM" } }
+    }
+
+    suspend fun setShakeEnabled(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.SHAKE_ENABLED] = enabled }
+    }
+
+    suspend fun setShakeSensitivity(sensitivity: ShakeSensitivity) {
+        context.omDataStore.edit { it[Keys.SHAKE_SENSITIVITY] = sensitivity.name }
+    }
+
+    suspend fun setPreferredAuthMethod(method: OmAuthMethod) {
+        context.omDataStore.edit { it[Keys.PREFERRED_AUTH_METHOD] = method.name }
+    }
+
+    suspend fun setRequireAuthForSensitiveActions(enabled: Boolean) {
+        context.omDataStore.edit { it[Keys.REQUIRE_AUTH_SENSITIVE] = enabled }
+    }
+
+    suspend fun setCallDisclosureAccepted(accepted: Boolean) {
+        context.omDataStore.edit { it[Keys.CALL_DISCLOSURE_ACCEPTED] = accepted }
     }
 }

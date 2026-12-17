@@ -6,15 +6,15 @@ import java.util.Locale
 object WakePhraseMatcher {
 
     private val strictWakeRegex = Regex(
-        "\\b(?:hey|he|hay)\\s*(?:om|ohm|aum)\\b|हे\\s*ओम"
+        "\\b(?:hey|hay)\\s+(?:om|ohm|aum)\\b|हे\\s*ओम"
     )
 
     private val balancedWakeRegex = Regex(
-        "\\b(?:hey|he|hay|hi|ok|okay|hello|oye|sun|suno)\\s*(?:om|ohm|aum|home)\\b|हे\\s*ओम|हय\\s*ओम"
+        "\\b(?:hey|he|hay|ok|okay|oye|suno)\\s+(?:om|ohm|aum)\\b|हे\\s*ओम|हय\\s*ओम|ओके\\s*ओम"
     )
 
     private val highWakeRegex = Regex(
-        "\\b(?:hey|he|hay|hi|ok|okay|hello|oye|sun|suno)?\\s*(?:om|ohm|aum|home)\\b|हे\\s*ओम|ओम"
+        "\\b(?:hey|he|hay|hi|ok|okay|hello|oye|sun|suno)\\s*(?:om|ohm|aum|home)\\b|\\bheyom\\b|हे\\s*ओम|ओम"
     )
 
     private val emergencyStopRegex = Regex(
@@ -28,6 +28,20 @@ object WakePhraseMatcher {
     private val confirmNoRegex = Regex(
         "\\b(?:no|nope|cancel|stop|abort|dont|don't|mat\\s*bhejo|nahi|na|ruko)\\b|नहीं|मत\\s*भेजो|रुक"
     )
+
+    fun passesNoiseGate(
+        peakRmsDb: Float,
+        sensitivity: WakeSensitivity = WakeSensitivity.BALANCED,
+        noiseGateEnabled: Boolean = true
+    ): Boolean {
+        if (!noiseGateEnabled) return true
+        val minDb = when (sensitivity) {
+            WakeSensitivity.STRICT -> 4.0f
+            WakeSensitivity.BALANCED -> 2.2f
+            WakeSensitivity.HIGH -> 0.8f
+        }
+        return peakRmsDb >= minDb
+    }
 
     fun matchesWakePhrase(raw: String, sensitivity: WakeSensitivity = WakeSensitivity.BALANCED): Boolean {
         val lower = raw.lowercase(Locale.ROOT).trim()

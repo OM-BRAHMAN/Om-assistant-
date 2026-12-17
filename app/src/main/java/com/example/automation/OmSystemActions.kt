@@ -154,6 +154,7 @@ object OmSystemActions {
             hint.contains("accessibility", true) -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             hint.contains("battery", true) -> Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
             hint.contains("notification", true) -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+            hint.contains("security", true) || hint.contains("lock", true) -> Settings.ACTION_SECURITY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         return try {

@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
@@ -62,6 +63,7 @@ import com.example.ai.AssistantSessionState
 import com.example.ai.LiveExecutionStep
 import com.example.ai.PendingConfirmation
 import com.example.ai.StepExecutionStatus
+import com.example.call.CallAgentSessionState
 import com.example.data.OmLanguageMode
 import com.example.ui.components.HudGlassCard
 import com.example.ui.components.JarvisOrbCanvas
@@ -71,6 +73,7 @@ import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.EmeraldPulse
 
 private val JarvisQuickCommands = listOf(
+    "Papa ji ko phone karo aur batao ki main abhi bahar hoon aur ghar nahi aa paunga",
     "Open YouTube and search Mr. Beast",
     "Open WhatsApp, find Brother and prepare a message saying HI",
     "Open Instagram and search Mr Beast and play latest video and comment Nice video",
@@ -94,7 +97,9 @@ fun HomeHudScreen(
     onOpenPermissions: () -> Unit,
     onEmergencyStop: () -> Unit,
     onConfirmSensitive: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    callState: CallAgentSessionState = CallAgentSessionState(),
+    onOpenCallAgent: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         colors = listOf(
@@ -162,6 +167,42 @@ fun HomeHudScreen(
                             sessionState = sessionState,
                             onEmergencyStop = onEmergencyStop
                         )
+                    }
+                }
+
+                // Active AI Call Agent Quick Banner
+                if (callState.isActive) {
+                    item {
+                        Surface(
+                            onClick = onOpenCallAgent,
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, EmeraldPulse),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_active_call_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Filled.Call, contentDescription = null, tint = EmeraldPulse)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "AI CALLING AGENT • ${callState.contactName.uppercase()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldPulse
+                                    )
+                                    Text(
+                                        text = "${callState.callStatus.label} — Tap to open Call HUD",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

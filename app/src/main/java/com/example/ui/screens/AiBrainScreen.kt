@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
@@ -51,7 +52,8 @@ fun AiBrainScreen(
     onSaveCustomPersona: (String) -> Unit,
     onClearContext: () -> Unit,
     onNavigate: (OmRoute) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    callHistoryCount: Int = 0
 ) {
     var personaDraft by remember(settings.customSystemPersona) {
         mutableStateOf(settings.customSystemPersona)
@@ -149,6 +151,17 @@ fun AiBrainScreen(
                     badgeText = "$historyCount LOGS",
                     testTag = "open_history_card",
                     onClick = { onNavigate(OmRoute.COMMAND_HISTORY) }
+                )
+            }
+
+            item {
+                HudNavActionRow(
+                    icon = Icons.Filled.Call,
+                    title = "AI Calling Agent & Transcripts",
+                    subtitle = "Place AI-assisted calls, live STT replies & post-call summaries",
+                    badgeText = "$callHistoryCount CALLS",
+                    testTag = "open_call_agent_card",
+                    onClick = { onNavigate(OmRoute.CALL_AGENT) }
                 )
             }
 

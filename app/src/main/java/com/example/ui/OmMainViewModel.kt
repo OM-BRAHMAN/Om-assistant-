@@ -18,8 +18,11 @@ import com.example.automation.CapturedNotification
 import com.example.automation.OmAccessibilityService
 import com.example.automation.OmNotificationListenerService
 import com.example.automation.OmSystemActions
+import com.example.call.CallAgentSessionState
+import com.example.call.OmCallAgentManager
 import com.example.data.AiProviderMode
 import com.example.data.ApiKeyVault
+import com.example.data.CallTranscriptEntity
 import com.example.data.CommandLogEntity
 import com.example.data.ContactAliasEntity
 import com.example.data.MemoryFactEntity
@@ -29,8 +32,14 @@ import com.example.data.OmPreferencesRepository
 import com.example.data.OmUserSettings
 import com.example.data.VoiceShortcutEntity
 import com.example.data.WakeSensitivity
+import com.example.security.DeviceSecurityStatus
+import com.example.security.OmAuthMethod
+import com.example.security.OmDeviceSecurityManager
 import com.example.voice.OmCommandCoordinator
+import com.example.voice.OmVoiceCatalog
+import com.example.voice.OmVoiceOption
 import com.example.voice.OmWakeForegroundService
+import com.example.voice.ShakeSensitivity
 import com.example.voice.WakePhraseMatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +58,9 @@ enum class OmRoute(val title: String) {
     CONTACT_ALIASES("Contact Aliases"),
     MEMORY("Memory & Shortcuts"),
     PERMISSIONS("Permissions"),
-    SETTINGS("Settings")
+    SETTINGS("Settings"),
+    DEVICE_SECURITY("Device Security"),
+    CALL_AGENT("AI Calling Agent")
 }
 
 class OmMainViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,6 +92,11 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
 
     val recentNotifications: StateFlow<List<CapturedNotification>> =
         OmNotificationListenerService.recentNotifications
+
+    val callState: StateFlow<CallAgentSessionState> = OmCallAgentManager.callState
+
+    val callTranscripts: StateFlow<List<CallTranscriptEntity>> = database.callTranscriptDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val hasCustomApiKey: StateFlow<Boolean> = apiKeyVault.hasCustomKeyFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -127,10 +143,20 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     private val _hasOverlayPermission = MutableStateFlow(Settings.canDrawOverlays(appContext))
     val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
 
+    private val _deviceSecurityStatus = MutableStateFlow(OmDeviceSecurityManager.readStatus(appContext))
+    val deviceSecurityStatus: StateFlow<DeviceSecurityStatus> = _deviceSecurityStatus.asStateFlow()
+
+    private val _authTestFeedback = MutableStateFlow<String?>(null)
+    val authTestFeedback: StateFlow<String?> = _authTestFeedback.asStateFlow()
+
+    private val _availableVoices = MutableStateFlow(OmVoiceCatalog.curatedPresets)
+    val availableVoices: StateFlow<List<OmVoiceOption>> = _availableVoices.asStateFlow()
+
     private var inlineRecognizer: SpeechRecognizer? = null
 
     init {
         refreshSystemStatuses()
+        refreshAvailableVoices()
         viewModelScope.launch {
             OmAccessibilityService.isConnected.collect { connected ->
                 OmCommandCoordinator.updateServiceFlags(accessibilityConnected = connected)
@@ -140,6 +166,12 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
             OmNotificationListenerService.isConnected.collect { connected ->
                 OmCommandCoordinator.updateServiceFlags(notificationListenerConnected = connected)
             }
+        }
+    }
+
+    fun refreshAvailableVoices() {
+        viewModelScope.launch {
+            _availableVoices.value = OmCommandCoordinator.getAvailableVoices(appContext)
         }
     }
 
@@ -153,6 +185,7 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
         _mediaVolumePercent.value = OmSystemActions.getMediaVolumePercent(appContext)
         _isBatteryOptimizedIgnored.value = OmSystemActions.isIgnoringBatteryOptimizations(appContext)
         _hasOverlayPermission.value = Settings.canDrawOverlays(appContext)
+        _deviceSecurityStatus.value = OmDeviceSecurityManager.readStatus(appContext)
     }
 
     fun selectRootTab(route: OmRoute) {
@@ -331,9 +364,91 @@ class OmMainViewModel(application: Application) : AndroidViewModel(application) 
     fun setFloatingOverlayEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setFloatingOverlayEnabled(enabled) }
     fun setConversationMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.setConversationModeEnabled(enabled) }
     fun setBargeInEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setBargeInEnabled(enabled) }
+    fun setNoiseGateEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setNoiseGateEnabled(enabled) }
     fun setWakeSensitivity(sensitivity: WakeSensitivity) = viewModelScope.launch { prefsRepo.setWakeSensitivity(sensitivity) }
     fun setLanguageMode(mode: OmLanguageMode) = viewModelScope.launch { prefsRepo.setLanguageMode(mode) }
+    fun setSelectedVoiceId(voiceId: String) = viewModelScope.launch { prefsRepo.setSelectedVoiceId(voiceId) }
+    fun setVoicePitch(pitch: Float) = viewModelScope.launch { prefsRepo.setVoicePitch(pitch) }
     fun setSpeechRate(rate: Float) = viewModelScope.launch { prefsRepo.setSpeechRate(rate) }
+    fun previewVoice(option: OmVoiceOption) {
+        viewModelScope.launch {
+            prefsRepo.setSelectedVoiceId(option.id)
+            OmCommandCoordinator.previewVoice(
+                context = appContext,
+                option = option,
+                voicePitch = settings.value.voicePitch,
+                speechRate = settings.value.speechRate
+            )
+        }
+    }
+    fun setUserDisplayName(name: String) = viewModelScope.launch { prefsRepo.setUserDisplayName(name) }
+    fun setShakeEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setShakeEnabled(enabled) }
+    fun setShakeSensitivity(sensitivity: ShakeSensitivity) = viewModelScope.launch { prefsRepo.setShakeSensitivity(sensitivity) }
+    fun setPreferredAuthMethod(method: OmAuthMethod) = viewModelScope.launch { prefsRepo.setPreferredAuthMethod(method) }
+    fun setRequireAuthForSensitiveActions(enabled: Boolean) = viewModelScope.launch { prefsRepo.setRequireAuthForSensitiveActions(enabled) }
+
+    fun testSystemAuthentication(legacyLauncher: (Intent) -> Unit) {
+        viewModelScope.launch {
+            val (_, msg) = OmDeviceSecurityManager.authenticateWithSystemCredential(
+                context = appContext,
+                title = "Verify Device Lock",
+                subtitle = "Confirm identity for OM Assistant",
+                preferredMethod = settings.value.preferredAuthMethod,
+                legacyLauncher = legacyLauncher
+            )
+            _authTestFeedback.value = msg
+            refreshSystemStatuses()
+        }
+    }
+
+    fun openAndroidSecuritySettings() {
+        OmSystemActions.openSettingsScreen(appContext, "security")
+    }
+
+    // AI Calling Agent Controls
+    fun startQuickAiCall(contactQuery: String, message: String, legacyLauncher: (Intent) -> Unit) {
+        viewModelScope.launch {
+            val cur = settings.value
+            if (cur.requireAuthForSensitiveActions) {
+                val (ok, msg) = OmDeviceSecurityManager.authenticateWithSystemCredential(
+                    context = appContext,
+                    title = "Authorize AI Call",
+                    subtitle = "Confirm before calling $contactQuery",
+                    preferredMethod = cur.preferredAuthMethod,
+                    legacyLauncher = legacyLauncher
+                )
+                if (!ok) {
+                    OmCommandCoordinator.setPhase(
+                        phase = AssistantPhase.ERROR,
+                        spokenOutput = msg,
+                        errorMessage = msg
+                    )
+                    return@launch
+                }
+            }
+            val resolved = OmCallAgentManager.resolveContact(appContext, contactQuery)
+            OmCallAgentManager.startCallSession(
+                context = appContext,
+                contact = resolved,
+                messageToDeliver = message.trim(),
+                userDisplayName = cur.userDisplayName
+            )
+        }
+    }
+
+    fun speakCallIntro() = OmCallAgentManager.speakAiIntroAndIdentityQuestion(appContext)
+    fun confirmCallRecipientAndDeliver() = OmCallAgentManager.confirmRecipientAndDeliverMessage(appContext)
+    fun toggleCallSpeakerphone(enabled: Boolean) = OmCallAgentManager.toggleSpeakerphone(appContext, enabled)
+    fun startCallTranscriptListening() = OmCallAgentManager.startRecipientTranscription(appContext)
+    fun stopCallTranscriptListening() = OmCallAgentManager.stopRecipientTranscription()
+    fun finishCallSession() = OmCallAgentManager.finishAndSummarizeSession(appContext)
+    fun deleteCallTranscript(entry: CallTranscriptEntity) = viewModelScope.launch {
+        database.callTranscriptDao().delete(entry)
+    }
+    fun clearAllCallTranscripts() = viewModelScope.launch {
+        database.callTranscriptDao().clearAll()
+    }
+
     fun openFloatingOverlay() = OmCommandCoordinator.showOverlay()
     fun dismissFloatingOverlay() = OmCommandCoordinator.dismissOverlay()
     fun cancelOverlayAutoMinimize() = OmCommandCoordinator.cancelAutoMinimize()
